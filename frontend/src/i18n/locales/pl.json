@@ -1,4 +1,25 @@
 {
+  "institutional": {
+    "title": "Udziały instytucji · 13F",
+    "legend": "Raporty 13F",
+    "note": "Stan na koniec kwartału, zwykle publikowany w ciągu 45 dni. Zmiany porównują raportowaną liczbę akcji z poprzednim kwartałem; mogą wynikać ze splitów lub zmian raportowania. To nie są daty transakcji ani ceny zakupu. Pozycje krótkie i opcje są wyłączone. Znaczniki wskazują publikację (po zamknięciu sesji trafiają na kolejną sesję); tylko wykresy dzienne i tygodniowe.",
+    "loading": "Aktualizowanie raportów SEC w tle…",
+    "error": "Nie udało się wczytać udziałów instytucji.",
+    "retry": "Spróbuj ponownie",
+    "disabled": "Raporty 13F są wyłączone na tym serwerze.",
+    "managerFilter": "Zarządzający",
+    "allManagers": "Wszyscy obserwowani zarządzający",
+    "coverage": "Zakres: {{count}} obserwowanych zarządzających, około 3 lat. To nie jest pełny akcjonariat instytucjonalny.",
+    "updated": "Ostatnia udana aktualizacja",
+    "empty": "Brak pasujących pozycji w dostępnych raportach. Nie oznacza to braku udziałów instytucji.",
+    "amendment": "Korekta raportu",
+    "confidential": "W porównywanym raporcie pominięto poufne pozycje",
+    "showLess": "Pokaż mniej",
+    "showAll": "Pokaż wszystkie ({{count}})",
+    "columns": { "manager": "Zarządzający", "reportDate": "Stan na dzień", "publicationDate": "Publikacja", "shares": "Raportowana liczba akcji", "change": "Zmiana liczby akcji k/k", "value": "Wartość na koniec kwartału (USD)", "source": "Raport" },
+    "status": { "reported": "Brak porównania z poprzednim kwartałem", "newly_reported": "Nowo raportowana", "not_reported": "Już nieraportowana", "unchanged": "Bez zmian", "increased": "Zwiększona", "reduced": "Zmniejszona" },
+    "warnings": { "fetch_failed": "Ostatnia aktualizacja nie powiodła się; wcześniej zapisane raporty pozostają widoczne. Kolejna próba jest możliwa po godzinie.", "unmapped": "Nie udało się wiarygodnie dopasować części identyfikatorów papierów; zakres jest niepełny.", "no_filings": "Nie znaleziono raportów 13F o udziałach w objętym okresie.", "amendment_without_base": "Dodatkowa korekta nie ma dostępnego pierwotnego raportu i została pominięta w porównaniach." }
+  },
   "filterPresets": {
     "title": "Zestawy filtrów",
     "loading": "Wczytywanie zestawów…",
@@ -171,6 +192,8 @@
   },
   "common": {
     "appName": "StockPilot",
+    "pageLoadError": "Nie udało się wczytać strony. Odśwież ją, aby spróbować ponownie.",
+    "reload": "Odśwież stronę",
     "retry": "Ponów",
     "reset": "Resetuj",
     "loading": "Ładowanie…",

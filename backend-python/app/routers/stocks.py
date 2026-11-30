@@ -783,6 +783,25 @@ _BACKFILL_TOLERANCE_DAYS = 14
 # forget: the cost of forgetting is one extra backfill attempt, nothing worse.
 _BACKFILL_MEMO_MAX = 4096
 _backfill_attempted: OrderedDict[tuple[str, date], None] = OrderedDict()
+_quote_tasks: dict[tuple[TTLCache, str, int, asyncio.AbstractEventLoop], asyncio.Task] = {}
+
+
+def _quote_finished(key: tuple, task: asyncio.Task) -> None:
+    if _quote_tasks.get(key) is task:
+        del _quote_tasks[key]
+    if not task.cancelled():
+        # A caller may disconnect while other cards still need this load.
+        task.exception()
+
+
+async def stop_quote_loads() -> None:
+    """Cancel shared history reads before the app closes its HTTP/DB clients."""
+    loop = asyncio.get_running_loop()
+    tasks = [task for key, task in list(_quote_tasks.items()) if key[3] is loop]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _note_backfill_attempt(key: tuple[str, date]) -> None:
@@ -813,6 +832,31 @@ async def _get_quotes(
     if cached is not None:
         return cached
 
+    # Cards on the same stock page share their cold history/backfill request.
+    # A refresh starts a new generation, which must not join older work.
+    generation = cache.generation
+    task_key = (cache, cache_key, generation, asyncio.get_running_loop())
+    task = _quote_tasks.get(task_key)
+    if task is None:
+        task = asyncio.create_task(
+            _load_quotes_uncached(
+                ticker, from_date, to_date, cache, cache_ttl, repo, stooq,
+                cache_key=cache_key, generation=generation,
+            ),
+            name=f"history:{ticker}",
+        )
+        _quote_tasks[task_key] = task
+        task.add_done_callback(lambda done: _quote_finished(task_key, done))
+    # All callers receive the same result or provider error. Cancelling one
+    # chart request must not cancel work still needed by the other cards.
+    return await asyncio.shield(task)
+
+
+async def _load_quotes_uncached(
+    ticker: str, from_date: date, to_date: date | None, cache: TTLCache,
+    cache_ttl: int, repo: QuoteRepository | None, stooq: StooqClient,
+    *, cache_key: str, generation: int,
+) -> list[StooqDailyQuote]:
     stored: list[StooqDailyQuote] = []
     if repo is not None:
         stored = await repo.get_quotes(ticker, from_date, to_date)
@@ -820,7 +864,7 @@ async def _get_quotes(
         bool(stored) and (stored[0].date - from_date).days <= _BACKFILL_TOLERANCE_DAYS
     )
     if stored and (covers_range or (ticker, from_date) in _backfill_attempted):
-        cache.set(cache_key, stored, cache_ttl)
+        cache.set_if_generation(cache_key, stored, cache_ttl, generation)
         return stored
 
     try:
@@ -832,7 +876,7 @@ async def _get_quotes(
                 ticker,
                 exc,
             )
-            cache.set(cache_key, stored, cache_ttl)
+            cache.set_if_generation(cache_key, stored, cache_ttl, generation)
             return stored
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
@@ -860,7 +904,7 @@ async def _get_quotes(
             "ingest will rebuild the stored history.",
             ticker.upper(),
         )
-        cache.set(cache_key, fetched, cache_ttl)
+        cache.set_if_generation(cache_key, fetched, cache_ttl, generation)
         return fetched
 
     if stored:
@@ -878,7 +922,7 @@ async def _get_quotes(
                 "Failed to persist %s quotes to DB; serving live data.", ticker
             )
 
-    cache.set(cache_key, quotes or [], cache_ttl)
+    cache.set_if_generation(cache_key, quotes or [], cache_ttl, generation)
     return quotes or []
 
 
@@ -2681,17 +2725,20 @@ async def get_opinion_summary(
             detail=f"No price history available for '{normalized}'.",
         )
 
-    signals = detect_signals(quotes, config)
     company = companies.find(normalized)
 
-    return build_analytics_summary(
-        ticker=normalized,
-        name=company.name if company else None,
-        quotes=quotes,
-        signals=signals,
-        config=config,
-        method_quotes=method_quotes,
-    )
+    def compute_summary() -> AnalyticsSummaryResponse:
+        signals = detect_signals(quotes, config)
+        return build_analytics_summary(
+            ticker=normalized,
+            name=company.name if company else None,
+            quotes=quotes,
+            signals=signals,
+            config=config,
+            method_quotes=method_quotes,
+        )
+
+    return await asyncio.to_thread(compute_summary)
 
 
 # ── Endpoint: single-stock volume (RVOL) reading ─────────────────────────────
@@ -3011,7 +3058,8 @@ async def get_trade_simulation(
     )
     company = companies.find(normalized)
     result = (
-        build_trade_simulation(
+        await asyncio.to_thread(
+            build_trade_simulation,
             normalized,
             quotes,
             currency=_stock_identity(normalized, company)["currency"],
@@ -3033,7 +3081,12 @@ async def get_trade_simulation(
 # ── Endpoint: Insider transactions (Yahoo Finance + GPW ESPI MAR Art. 19) ────
 
 _INSIDER_MISS_TTL_SECONDS = 24 * 60 * 60
-_INSIDER_RETRY_TTL_SECONDS = 60
+_INSIDER_RETRY_TTL_SECONDS = 5 * 60
+_INSIDER_REFRESH_TIMEOUT_SECONDS = 60
+_INSIDER_MAX_PENDING_REFRESHES = 16
+# Keep tasks alive independently of HTTP requests. Include the cache identity
+# so separate application/test lifetimes cannot join one another's work.
+_insider_refresh_tasks: dict[tuple[TTLCache, str], asyncio.Task] = {}
 # Read the warnings immediately after this serialized client's fetch returns.
 # The next ticker cannot reset its mutable diagnostics before that snapshot.
 _espi_client = EspiClient(max_concurrent=1)
@@ -3094,7 +3147,7 @@ async def get_insider_transactions(
             "powiadomień MAR. Starsze raporty i skany bez tekstu mogą nie być odczytane."
         )
 
-    return build_insider_response(
+    result = build_insider_response(
         normalized.upper(),
         name=company.name if company else None,
         market=identity["market"],
@@ -3103,6 +3156,47 @@ async def get_insider_transactions(
         include_all=include_all,
         warnings=warnings,
     )
+    return result.model_copy(update={
+        "refreshing": (cache, normalized) in _insider_refresh_tasks,
+    })
+
+
+async def stop_insider_refreshes() -> None:
+    """Stop request-started refreshes before the shared DB/HTTP clients close."""
+    tasks = list(_insider_refresh_tasks.values())
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _start_insider_refresh(
+    ticker: str, *, company: GpwCompany | None, market: str,
+    repo: QuoteRepository | None, stooq: StooqClient, cache: TTLCache,
+) -> None:
+    key = (cache, ticker)
+    if key in _insider_refresh_tasks:
+        return
+    if len(_insider_refresh_tasks) >= _INSIDER_MAX_PENDING_REFRESHES:
+        cache.set(f"insider-warnings:{ticker}", [
+            "Odświeżanie transakcji insiderów jest zajęte. Spróbuj ponownie później."
+        ], _INSIDER_RETRY_TTL_SECONDS)
+        return
+    task = asyncio.create_task(
+        _refresh_ticker_insider_transactions(
+            ticker, company=company, market=market, repo=repo, stooq=stooq, cache=cache,
+        ),
+        name=f"insider-refresh:{ticker}",
+    )
+    _insider_refresh_tasks[key] = task
+
+    def finished(done: asyncio.Task) -> None:
+        if _insider_refresh_tasks.get(key) is done:
+            del _insider_refresh_tasks[key]
+        if not done.cancelled() and done.exception() is not None:
+            logger.error("Insider refresh task failed for %s.", ticker, exc_info=done.exception())
+
+    task.add_done_callback(finished)
 
 
 async def _load_ticker_insider_transactions(
@@ -3117,7 +3211,7 @@ async def _load_ticker_insider_transactions(
     from_date: date | None = None,
     refresh: bool = False,
 ) -> list[InsiderTransactionItem]:
-    """Load stored insider transactions from DB first, falling back to live fetch."""
+    """Return stored transactions immediately; refresh stale data in one task."""
     fallback_key = f"insider-live-fallback:{ticker}"
     # Retain successful live reads even when persistence failed. Otherwise the
     # next includeAll toggle would see an empty DB and a checked-for-24h marker.
@@ -3141,10 +3235,26 @@ async def _load_ticker_insider_transactions(
         and (not stored or not isinstance(repo, InMemoryQuoteRepository))
     )
     if needs_live_check:
-        fetched: list[InsiderTransactionItem] = []
-        fetch_warnings: list[str] = []
-        fetch_failed = False
-        try:
+        _start_insider_refresh(
+            ticker, company=company, market=market, repo=repo, stooq=stooq, cache=cache,
+        )
+
+    if from_date is not None:
+        stored = [tx for tx in stored if tx.publication_date >= from_date]
+    return stored
+
+
+async def _refresh_ticker_insider_transactions(
+    ticker: str, *, company: GpwCompany | None, market: str,
+    repo: QuoteRepository | None, stooq: StooqClient, cache: TTLCache,
+) -> None:
+    fetched: list[InsiderTransactionItem] = []
+    fetch_warnings: list[str] = []
+    fetch_failed = False
+    try:
+        # Includes waiting for the shared ESPI slot and persistence, rather
+        # than allowing every report/PDF to consume a separate full timeout.
+        async with asyncio.timeout(_INSIDER_REFRESH_TIMEOUT_SECONDS):
             if market == GPW_ID:
                 fetched = await _espi_client.get_company_insider_transactions(
                     company_name=company.name if (company and company.name) else ticker,
@@ -3159,46 +3269,28 @@ async def _load_ticker_insider_transactions(
                 )
             elif isinstance(stooq, YahooFinanceClient):
                 fetched = await stooq.get_insider_transactions(ticker)
-        except Exception:
-            logger.exception("Live insider transactions fetch failed for %s.", ticker)
-            fetch_failed = True
-            fetch_warnings.append(
-                "Nie udało się odświeżyć transakcji insiderów. "
-                "Pokazano wcześniej zapisane dane, jeśli były dostępne."
-            )
-
-        check_ttl = (
-            _INSIDER_RETRY_TTL_SECONDS if fetch_failed else _INSIDER_MISS_TTL_SECONDS
-        )
-        cache.set(checked_key, True, check_ttl)
-        cache.set(f"insider-warnings:{ticker}", fetch_warnings, _INSIDER_MISS_TTL_SECONDS)
-        if fetched:
-            if repo is not None:
-                try:
+            if fetched:
+                if repo is None:
+                    cache.set(f"insider-data:{ticker}", fetched, _INSIDER_MISS_TTL_SECONDS)
+                else:
+                    # Publish before persistence so a failed/timed-out write or
+                    # delayed DB read cannot hide a successful provider read.
+                    cache.set(
+                        f"insider-live-fallback:{ticker}", fetched, _INSIDER_MISS_TTL_SECONDS
+                    )
                     await repo.upsert_insider_transactions(ticker, fetched)
-                    stored = await repo.get_insider_transactions(
-                        ticker,
-                        from_date=from_date,
-                        open_market_only=False,
-                    )
-                    # A repository with delayed/unavailable reads must not hide
-                    # the live report just fetched for the chart.
-                    if not stored:
-                        stored = fetched
-                    cache.set(fallback_key, [], _INSIDER_MISS_TTL_SECONDS)
-                except Exception:
-                    logger.exception(
-                        "DB insider transaction upsert failed for %s.", ticker
-                    )
-                    stored = fetched
-                    cache.set(fallback_key, fetched, _INSIDER_MISS_TTL_SECONDS)
-            else:
-                stored = fetched
-                cache.set(data_key, fetched, _INSIDER_MISS_TTL_SECONDS)
+                    stored = await repo.get_insider_transactions(ticker, open_market_only=False)
+                    if stored:
+                        cache.set(f"insider-live-fallback:{ticker}", [], _INSIDER_MISS_TTL_SECONDS)
+    except Exception:
+        logger.exception("Live insider transactions refresh failed for %s.", ticker)
+        fetch_failed = True
+        fetch_warnings.append(
+            "Nie udało się odświeżyć transakcji insiderów. "
+            "Pokazano wcześniej zapisane dane, jeśli były dostępne."
+        )
 
-    if from_date is not None:
-        stored = [
-            tx for tx in stored if tx.publication_date >= from_date
-        ]
-    return stored
+    check_ttl = _INSIDER_RETRY_TTL_SECONDS if fetch_failed else _INSIDER_MISS_TTL_SECONDS
+    cache.set(f"insider-checked:{ticker}", True, check_ttl)
+    cache.set(f"insider-warnings:{ticker}", fetch_warnings, _INSIDER_MISS_TTL_SECONDS)
 

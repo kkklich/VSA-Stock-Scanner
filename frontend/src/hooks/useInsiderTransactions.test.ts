@@ -17,9 +17,90 @@ const response = (ticker: string): ApiInsiderTransactionsResponse => ({
 })
 
 beforeEach(() => vi.mocked(fetchInsiderTransactions).mockReset())
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
 
 describe('useInsiderTransactions', () => {
+  it('shows saved data while refreshing and picks up new data without forcing another job', async () => {
+    vi.useFakeTimers()
+    const saved = { ...response('CBF'), refreshing: true, warnings: ['Saved data'] }
+    const fresh = { ...response('CBF'), refreshing: false, warnings: ['Updated data'] }
+    vi.mocked(fetchInsiderTransactions)
+      .mockResolvedValueOnce(saved)
+      .mockResolvedValueOnce(fresh)
+    const { result } = renderHook(() => useInsiderTransactions('cbf'))
+    await act(async () => {})
+    expect(result.current.data).toEqual(saved)
+    expect(result.current.loading).toBe(true)
+    expect(fetchInsiderTransactions).toHaveBeenCalledTimes(1)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(result.current.data).toEqual(fresh)
+    expect(result.current.loading).toBe(false)
+    expect(fetchInsiderTransactions).toHaveBeenLastCalledWith('cbf', { includeAll: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(fetchInsiderTransactions).toHaveBeenCalledTimes(2)
+  })
+
+  it('forces only the first manual refresh request and preserves saved data while polling', async () => {
+    vi.useFakeTimers()
+    const saved = response('CBF')
+    vi.mocked(fetchInsiderTransactions)
+      .mockResolvedValueOnce(saved)
+      .mockResolvedValueOnce({ ...saved, refreshing: true })
+      .mockResolvedValueOnce({ ...saved, refreshing: false })
+    const { result } = renderHook(() => useInsiderTransactions('cbf'))
+    await act(async () => {})
+    await act(async () => result.current.refresh())
+    expect(result.current.data?.ticker).toBe('CBF')
+    expect(result.current.loading).toBe(true)
+    expect(fetchInsiderTransactions).toHaveBeenLastCalledWith('cbf', {
+      includeAll: false, refresh: true,
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(fetchInsiderTransactions).toHaveBeenLastCalledWith('cbf', { includeAll: false })
+    expect(result.current.loading).toBe(false)
+  })
+
+  it('stops polling the previous ticker and clears pending polls on unmount', async () => {
+    vi.useFakeTimers()
+    vi.mocked(fetchInsiderTransactions)
+      .mockResolvedValueOnce({ ...response('CBF'), refreshing: true })
+      .mockResolvedValue({ ...response('PKO'), refreshing: true })
+    const { result, rerender, unmount } = renderHook(
+      ({ ticker }) => useInsiderTransactions(ticker), { initialProps: { ticker: 'cbf' } },
+    )
+    await act(async () => {})
+    rerender({ ticker: 'pko' })
+    await act(async () => {})
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(result.current.data?.ticker).toBe('PKO')
+    expect(fetchInsiderTransactions).toHaveBeenCalledTimes(3)
+    expect(fetchInsiderTransactions).toHaveBeenLastCalledWith('pko', { includeAll: false })
+    unmount()
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(fetchInsiderTransactions).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps saved data and stops polling if a follow-up request fails', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const saved = { ...response('CBF'), refreshing: true }
+    vi.mocked(fetchInsiderTransactions)
+      .mockResolvedValueOnce(saved)
+      .mockRejectedValueOnce(new Error('offline'))
+    const { result } = renderHook(() => useInsiderTransactions('cbf'))
+    await act(async () => {})
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+    expect(result.current.data).toEqual(saved)
+    expect(result.current.loading).toBe(false)
+    expect(result.current.error).toBe('insider.loadError')
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(fetchInsiderTransactions).toHaveBeenCalledTimes(2)
+  })
+
   it('refreshes ESPI explicitly without forcing later filter requests', async () => {
     vi.mocked(fetchInsiderTransactions).mockResolvedValue(response('CBF'))
     const { result, rerender } = renderHook(

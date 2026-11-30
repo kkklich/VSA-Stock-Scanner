@@ -1,4 +1,25 @@
 {
+  "institutional": {
+    "title": "Institutional holdings · 13F",
+    "legend": "13F disclosures",
+    "note": "Quarter-end holdings, usually filed within 45 days. Changes compare reported shares with the previous quarter; they can reflect splits or reporting changes. These are not trade dates or purchase prices. Short positions and options are excluded. Chart markers use disclosure dates (after-close filings move to the next session); daily/weekly charts only.",
+    "loading": "Updating SEC filings in the background…",
+    "error": "Could not load institutional holdings.",
+    "retry": "Retry",
+    "disabled": "13F holdings are disabled on this server.",
+    "managerFilter": "Manager",
+    "allManagers": "All followed managers",
+    "coverage": "Coverage: {{count}} followed managers, approximately 3 years. This is not all institutional ownership.",
+    "updated": "Last successful update",
+    "empty": "No matching disclosures in the available filings. This does not mean institutions hold no shares.",
+    "amendment": "Amended filing",
+    "confidential": "Confidential holdings omitted in a compared filing",
+    "showLess": "Show fewer",
+    "showAll": "Show all ({{count}})",
+    "columns": { "manager": "Manager", "reportDate": "Holdings as of", "publicationDate": "Published", "shares": "Reported shares", "change": "Quarterly share change", "value": "Quarter-end value (USD)", "source": "Filing" },
+    "status": { "reported": "No previous-quarter comparison", "newly_reported": "Newly reported", "not_reported": "No longer reported", "unchanged": "Unchanged", "increased": "Increased", "reduced": "Reduced" },
+    "warnings": { "fetch_failed": "Latest refresh failed; any previously stored filings remain visible. Another attempt is allowed after one hour.", "unmapped": "Some security identifiers could not be matched reliably; coverage is incomplete.", "no_filings": "No 13F holdings filings found in the covered period.", "amendment_without_base": "An additive amendment has no available original filing and is excluded from comparisons." }
+  },
   "filterPresets": {
     "title": "Presets",
     "loading": "Loading presets…",
@@ -171,6 +192,8 @@
   },
   "common": {
     "appName": "StockPilot",
+    "pageLoadError": "This page could not be loaded. Reload to try again.",
+    "reload": "Reload page",
     "retry": "Retry",
     "reset": "Reset",
     "loading": "Loading…",

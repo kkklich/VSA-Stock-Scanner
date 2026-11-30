@@ -27,6 +27,7 @@ import { RatingHistoryCard } from '../components/RatingHistoryCard'
 import { VolumeCard } from '../components/VolumeCard'
 import { InvestmentCard } from '../components/InvestmentCard'
 import { InsiderActivityCard } from '../components/InsiderActivityCard'
+import { InstitutionalHoldingsCard } from '../components/InstitutionalHoldingsCard'
 import { StockHoldingsCard } from '../components/StockHoldingsCard'
 import {
   Card,
@@ -44,6 +45,8 @@ import { usePersistentState } from '../hooks/usePersistentState'
 import { useFundamentals } from '../hooks/useFundamentals'
 import { useTickerVolume } from '../hooks/useTickerVolume'
 import { useInsiderTransactions } from '../hooks/useInsiderTransactions'
+import { useInstitutionalHoldings } from '../hooks/useInstitutionalHoldings'
+import { institutionalMarkers } from '../lib/institutionalMarkers'
 import type {
   ApiFundamentals,
   ChartInterval,
@@ -72,6 +75,7 @@ import { stockTradeMarkers } from '../lib/stockTradeMarkers'
 const VSA_METHOD_ID = 'vsa'
 /** Layer id for reported insider buys and sells on the chart. */
 const INSIDER_METHOD_ID = 'insider'
+const INSTITUTIONAL_METHOD_ID = 'institutional13f'
 const PERSONAL_TRADES_ID = 'personal-trades'
 /*
  * Two colour channels on one chart. WHICH method: VSA draws arrows, and every
@@ -530,6 +534,7 @@ export function ChartsPage() {
   const { ticker: routeTicker = 'kgh' } = useParams<{ ticker: string }>()
   const ticker = canonicalTicker(routeTicker)
   const { owner, holdings, retry: retryHoldings } = useStockHoldings(ticker)
+  const institutional = useInstitutionalHoldings(ticker)
   const [showPersonalTrades, setShowPersonalTrades] = useState(true)
 
   // Chart bar size and time range — together they drive the interval and
@@ -651,11 +656,17 @@ export function ChartsPage() {
     )
   }, [data, insiderData])
 
+  const visibleInstitutionalMarkers = useMemo(() => institutionalMarkers(
+    institutional.data?.holdings ?? [], data?.history ?? [], Boolean(data?.intraday),
+    data?.interval === '1w',
+  ), [institutional.data, data])
+
   const allChartMethodIds = useMemo(
     () => [
       ...(CLASSIC_VSA_ENABLED ? [VSA_METHOD_ID] : []),
       ...methodGroups.map((g) => g.methodId),
       INSIDER_METHOD_ID,
+      INSTITUTIONAL_METHOD_ID,
     ],
     [methodGroups],
   )
@@ -695,8 +706,12 @@ export function ChartsPage() {
         })),
       })
     }
+    if (isMethodShown(INSTITUTIONAL_METHOD_ID) && visibleInstitutionalMarkers.length) {
+      list.push({ methodId: INSTITUTIONAL_METHOD_ID, color: palette.neutral,
+        signals: visibleInstitutionalMarkers })
+    }
     return list
-  }, [methodGroups, isMethodShown, visibleInsiderMarkers, palette.bull])
+  }, [methodGroups, isMethodShown, visibleInsiderMarkers, visibleInstitutionalMarkers, palette])
 
   // VSA arrows cover the fetched chart range when the method is selected.
   const vsaChartSignals = useMemo(
@@ -783,12 +798,22 @@ export function ChartsPage() {
         count: personalTradeMarkers.length,
         selected: showPersonalTrades,
       }] : []),
+      ...(institutional.supported && !data.intraday ? [{
+        id: INSTITUTIONAL_METHOD_ID,
+        name: t('institutional.legend'),
+        shape: 'square' as const,
+        color: palette.neutral,
+        count: visibleInstitutionalMarkers.length,
+        selected: isMethodShown(INSTITUTIONAL_METHOD_ID),
+      }] : []),
     ]
   }, [
     data,
     catalogue,
     methodGroups,
     visibleInsiderMarkers.length,
+    visibleInstitutionalMarkers.length,
+    institutional.supported,
     isMethodShown,
     palette,
     personalTradeMarkers.length,
@@ -979,6 +1004,10 @@ export function ChartsPage() {
               </>
             )}
           </Card>
+          {institutional.supported && <InstitutionalHoldingsCard key={ticker}
+            data={institutional.data} loading={institutional.loading}
+            failed={institutional.failed} onRetry={institutional.retry}
+          />}
           <InsiderActivityCard
             data={insiderData}
             loading={insiderLoading}

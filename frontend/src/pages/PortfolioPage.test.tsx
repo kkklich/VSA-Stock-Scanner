@@ -35,6 +35,40 @@ beforeEach(() => {
 })
 
 describe('account portfolios', () => {
+  it('reuses instruments on automatic refreshes and reloads them on manual refresh', async () => {
+    render(<App />)
+    await screen.findByLabelText('Choose portfolio')
+    const catalogueCalls = () => vi.mocked(portfolioRequest).mock.calls.filter(
+      ([method, path]) => method === 'GET' && path === '/instruments',
+    ).length
+    expect(catalogueCalls()).toBe(1)
+
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
+    expect(vi.mocked(portfolioRequest).mock.calls.filter(
+      ([method, path]) => method === 'GET' && path === '',
+    )).toHaveLength(2)
+    expect(catalogueCalls()).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(catalogueCalls()).toBe(2))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled())
+  })
+
+  it('does not restart an in-flight automatic valuation when focus events repeat', async () => {
+    render(<App />)
+    await screen.findByLabelText('Choose portfolio')
+    let resolve!: (value: unknown) => void
+    vi.mocked(portfolioRequest).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const count = vi.mocked(portfolioRequest).mock.calls.length
+    fireEvent(window, new Event('focus'))
+    fireEvent(window, new Event('focus'))
+    fireEvent(window, new Event('focus'))
+    expect(portfolioRequest).toHaveBeenCalledTimes(count + 1)
+    await act(async () => resolve({ items: portfolios, valuedAt: '2026-01-06T18:00:00Z' }))
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled()
+  })
+
   it('keeps the all-wallet value visible when switching the selected portfolio', async () => {
     portfolios.push({ ...makePortfolio(), id: 'second-wallet', name: 'Savings' })
     const original = vi.mocked(portfolioRequest).getMockImplementation()!

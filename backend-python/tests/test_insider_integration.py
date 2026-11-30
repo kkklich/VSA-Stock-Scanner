@@ -28,6 +28,13 @@ def trade(**changes):
     })
 
 
+async def finish_refreshes(cache):
+    await asyncio.gather(*[
+        task for (task_cache, _), task in list(stocks._insider_refresh_tasks.items())
+        if task_cache is cache
+    ])
+
+
 def test_person_balances_keep_currency_and_actual_zero_separate_from_unknown():
     response = build_insider_response("TEST", transactions=[
         trade(),
@@ -133,9 +140,14 @@ def test_api_returns_espi_details_and_person_balance_with_refresh(monkeypatch):
     try:
         with TestClient(app) as http:
             result = http.get("/api/stocks/cbf/insider-transactions?refresh=true")
+            assert result.status_code == 200
+            assert result.json()["refreshing"] is True
+            http.portal.call(finish_refreshes, cache)
+            result = http.get("/api/stocks/cbf/insider-transactions")
         assert result.status_code == 200
         body = result.json()
         assert body["ticker"] == "CBF"
+        assert body["refreshing"] is False
         assert body["transactions"][0]["shares"] == 5000
         assert body["transactions"][0]["price"] == 198
         assert body["transactions"][0]["value"] == 990000
@@ -164,7 +176,8 @@ async def test_refresh_bypasses_checked_cache_and_replaces_old_diagnostics(monke
 
     assert await stocks._load_ticker_insider_transactions("TEST", **kwargs) == []
     fetch.assert_not_awaited()
-    assert await stocks._load_ticker_insider_transactions("TEST", refresh=True, **kwargs) == rows
+    assert await stocks._load_ticker_insider_transactions("TEST", refresh=True, **kwargs) == []
+    await finish_refreshes(cache)
     assert cache.get("insider-warnings:TEST") == []
     fetch.assert_awaited_once()
     assert await stocks._load_ticker_insider_transactions("TEST", **kwargs) == rows
@@ -190,6 +203,7 @@ async def test_failed_fetch_uses_short_retry_and_preserves_cached_rows(monkeypat
         stooq=None, cache=cache, refresh=True,
     )
     assert result == rows
+    await finish_refreshes(cache)
     assert ttl_by_key["insider-checked:TEST"] == stocks._INSIDER_RETRY_TTL_SECONDS
     assert any("Nie udało się odświeżyć" in text for text in cache.get("insider-warnings:TEST"))
 
@@ -206,7 +220,8 @@ async def test_live_rows_survive_a_repository_write_failure(monkeypatch):
         "TEST", company=None, market="gpw", currency="PLN", repo=repo,
         stooq=None, cache=cache, refresh=True,
     )
-    assert result == rows
+    assert result == []
+    await finish_refreshes(cache)
     repeated = await stocks._load_ticker_insider_transactions(
         "TEST", company=None, market="gpw", currency="PLN", repo=repo,
         stooq=None, cache=cache,
@@ -244,5 +259,6 @@ async def test_concurrent_tickers_do_not_share_espi_diagnostics(monkeypatch):
         stocks._load_ticker_insider_transactions("AAA", **kwargs),
         stocks._load_ticker_insider_transactions("BBB", **kwargs),
     )
+    await finish_refreshes(cache)
     assert any("AAA.pdf" in text for text in cache.get("insider-warnings:AAA"))
     assert cache.get("insider-warnings:BBB") == []

@@ -166,5 +166,6 @@ export interface InsiderTransactionsResponse {
   chartMarkers: InsiderChartMarker[]
   byInsider?: InsiderPersonSummary[]
   warnings?: string[]
+  refreshing?: boolean
 }
 

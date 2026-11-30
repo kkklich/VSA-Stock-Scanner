@@ -13,7 +13,7 @@ from typing import Literal
 from starlette.concurrency import run_in_threadpool
 
 from app.markets import major_currency
-from app.services.portfolio import holdings
+from app.services.portfolio import XTB_RECONCILIATION, holdings
 from app.services.portfolio_fx import get_portfolio_fx
 
 SUMMARY_DAYS = 7
@@ -77,29 +77,43 @@ def _historical_positions(wallets, ledgers, quote_history, day, holdings_cache):
 
     cutoff = day.isoformat()
     for wallet in wallets:
-        ledger = ledgers[wallet["id"]]
-        size = bisect_right(ledger, cutoff, key=_by_date)
-        ledger_size, positions = holdings_cache.get(wallet["id"], (0, []))
-        # Each cutoff contains all earlier entries, so the same count means the
-        # same ledger. Reuse holdings on days without any trades or snapshots.
-        if ledger_size != size:
-            positions = holdings(ledger[:size], wallet["costMethod"])
-            holdings_cache[wallet["id"]] = (size, positions)
-        for position in positions:
-            if not position["quantity"]:
-                continue
-            quote = quotes.get(position["ticker"])
-            currency = position["currency"]
-            value = (
-                position["quantity"] * quote["price"]
-                if quote and currency == quote["currency"]
-                else None
-            )
-            yield (wallet["id"], position["ticker"], currency), value
+        for key, ledger in ledgers[wallet["id"]].items():
+            size = bisect_right(ledger, cutoff, key=_by_date)
+            cache_key = (wallet["id"], *key)
+            ledger_size, positions = holdings_cache.get(cache_key, (0, []))
+            # Accounting is independent for each ticker/currency pair. A trade
+            # in one stock must not replay every other stock in the wallet.
+            if ledger_size != size:
+                positions = holdings(ledger[:size], wallet["costMethod"])
+                holdings_cache[cache_key] = (size, positions)
+            for position in positions:
+                if not position["quantity"]:
+                    continue
+                quote = quotes.get(position["ticker"])
+                currency = position["currency"]
+                value = (
+                    position["quantity"] * quote["price"]
+                    if quote and currency == quote["currency"]
+                    else None
+                )
+                yield cache_key, value
+
+
+def _position_ledgers(ledger):
+    grouped = defaultdict(list)
+    for entry in sorted(ledger, key=_by_date):
+        if entry.get("kind") == XTB_RECONCILIATION:
+            for position in entry["positions"]:
+                grouped[position["ticker"], position["currency"]].append(
+                    {**entry, "positions": [position]}
+                )
+        else:
+            grouped[entry["ticker"], entry["currency"]].append(entry)
+    return grouped
 
 
 def _historical_values(wallets, quote_history, days: Iterable[date]):
-    ledgers = {wallet["id"]: sorted(wallet["ledger"], key=_by_date) for wallet in wallets}
+    ledgers = {wallet["id"]: _position_ledgers(wallet["ledger"]) for wallet in wallets}
     holdings_cache = {}
     for day in days:
         yield day, dict(_historical_positions(wallets, ledgers, quote_history, day, holdings_cache))

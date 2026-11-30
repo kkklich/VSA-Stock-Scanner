@@ -15,6 +15,7 @@ const input = 'w-full rounded-md border border-slate-700 bg-slate-950 p-2 text-s
 const button = 'rounded-md border border-slate-700 px-3 py-2 text-sm hover:bg-slate-800 disabled:opacity-40'
 const ACCOUNT_ID_MAX_LENGTH = 32
 const ALL_WALLETS = 'all-wallets'
+const INSTRUMENT_CACHE_MS = 5 * 60_000
 type Save = (method: string, path: string, payload?: unknown) => Promise<boolean>
 const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw' }).format(new Date())
 
@@ -156,9 +157,11 @@ function AccountPortfolios({ owner }: { owner: number }) {
   const importing = useRef(false)
   const importBusyChanged = useCallback((value: boolean) => { importing.current = value; setImportBusy(value) }, [])
   const request = useRef<AbortController | null>(null)
+  const instrumentCache = useRef<{ items: Instrument[]; loadedAt: number } | null>(null)
   const write = useRef<AbortController | null>(null)
   const code = (e: unknown) => e instanceof ApiError && e.code ? e.code : 'failed'
   const clearAccountView = useCallback(() => {
+    instrumentCache.current = null
     importing.current = false
     setImportBusy(false)
     setSnapshot(null)
@@ -168,7 +171,7 @@ function AccountPortfolios({ owner }: { owner: number }) {
     setSaved(false)
     setStale(true)
   }, [])
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (refreshInstruments = false) => {
     request.current?.abort()
     const abort = new AbortController()
     request.current = abort
@@ -179,11 +182,15 @@ function AccountPortfolios({ owner }: { owner: number }) {
     const path = query.size ? `?${query}` : ''
     setLoading(true)
     try {
+      const cached = instrumentCache.current
+      const reuseInstruments = !refreshInstruments && cached && Date.now() - cached.loadedAt < INSTRUMENT_CACHE_MS
       const [next, options] = await Promise.all([
         portfolioRequest<Portfolios>('GET', path, undefined, abort.signal, owner),
-        portfolioRequest<Instrument[]>('GET', '/instruments', undefined, abort.signal, owner),
+        reuseInstruments ? cached.items
+          : portfolioRequest<Instrument[]>('GET', '/instruments', undefined, abort.signal, owner),
       ])
       if (abort.signal.aborted || !alive.current) return
+      if (!reuseInstruments) instrumentCache.current = { items: options, loadedAt: Date.now() }
       setSnapshot({ data: next, ranges: range }); setInstruments(options); setStale(false)
       setError(current => current === 'account_changed' ? null : current)
       setSelected(current => current === ALL_WALLETS || next.items.some(p => p.id === current)
@@ -195,7 +202,10 @@ function AccountPortfolios({ owner }: { owner: number }) {
         else setStale(true)
         setError(failureCode)
       }
-    } finally { if (!abort.signal.aborted && alive.current) setLoading(false) }
+    } finally {
+      if (request.current === abort) request.current = null
+      if (!abort.signal.aborted && alive.current) setLoading(false)
+    }
   }, [owner, clearAccountView])
   function changeHistoryRange(range: PortfolioHistoryRange) {
     if (range === historyRange && (loading || snapshot?.ranges.historyRange === range)) return
@@ -218,7 +228,7 @@ function AccountPortfolios({ owner }: { owner: number }) {
   useEffect(() => {
     alive.current = true
     void reload()
-    const refresh = () => { if (document.visibilityState === 'visible' && !mutation.current && !importing.current) void reload() }
+    const refresh = () => { if (document.visibilityState === 'visible' && !mutation.current && !importing.current && !request.current) void reload() }
     const timer = window.setInterval(refresh, 60000)
     window.addEventListener('focus', refresh)
     return () => { alive.current = false; request.current?.abort(); write.current?.abort(); window.clearInterval(timer); window.removeEventListener('focus', refresh) }
@@ -261,7 +271,7 @@ function AccountPortfolios({ owner }: { owner: number }) {
     setSaved(false)
   }
   return <div className="space-y-5">
-    <div className="flex flex-wrap items-center gap-3"><h1 className="mr-auto text-xl font-semibold">{t('portfolio.title')}</h1><button className={button} disabled={busy || importBusy || loading} onClick={() => { setError(null); void reload() }}>{t('portfolio.refresh')}</button><button className={button} disabled={disabled} onClick={() => setCreating(v => !v)}>{t('portfolio.create')}</button></div>
+    <div className="flex flex-wrap items-center gap-3"><h1 className="mr-auto text-xl font-semibold">{t('portfolio.title')}</h1><button className={button} disabled={busy || importBusy || loading} onClick={() => { setError(null); void reload(true) }}>{t('portfolio.refresh')}</button><button className={button} disabled={disabled} onClick={() => setCreating(v => !v)}>{t('portfolio.create')}</button></div>
     {error && <p role="alert" className="rounded-md border border-rose-500/30 p-3 text-sm text-rose-400">{t(`portfolio.errors.${error}`, { defaultValue: t('portfolio.errors.failed') })}</p>}
     {saved && <p role="status" className="text-sm text-emerald-400">{t('portfolio.saved')}</p>}
     {loading && <p role="status" className="text-sm text-slate-400">{t('portfolio.loading')}</p>}

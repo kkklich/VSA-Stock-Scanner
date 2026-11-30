@@ -18,7 +18,7 @@ export interface ChartMethodLegendItem {
   id: string
   name: string
   /** The marker this method draws: VSA's arrows, or a dot for the others. */
-  shape: 'arrow' | 'circle'
+  shape: 'arrow' | 'circle' | 'square'
   /** Marker colour on the chart (also the chip swatch). */
   color: string
   /** How many of this method's markers fall in the loaded range. */
@@ -33,7 +33,7 @@ function MarkerGlyph({
   color,
   filled,
 }: {
-  shape: 'arrow' | 'circle'
+  shape: 'arrow' | 'circle' | 'square'
   color: string
   filled: boolean
 }) {
@@ -44,6 +44,8 @@ function MarkerGlyph({
     <svg viewBox="0 0 10 10" className="h-2.5 w-2.5 shrink-0" aria-hidden="true">
       {shape === 'arrow' ? (
         <path d="M5 1.2 9 8.8H1Z" strokeLinejoin="round" {...paint} />
+      ) : shape === 'square' ? (
+        <rect x="1" y="1" width="8" height="8" {...paint} />
       ) : (
         <circle cx="5" cy="5" r="4" {...paint} />
       )}

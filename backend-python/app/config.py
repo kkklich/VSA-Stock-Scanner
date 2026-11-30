@@ -71,6 +71,11 @@ class Settings(BaseSettings):
     # agent/MULTI-MARKET-PLAN.md); an unknown id is ignored with a warning.
     markets: str = "gpw"
 
+    # SEC EDGAR 13F holdings. Managers are CIKs; names come from SEC submissions.
+    institutional_enabled: bool = True
+    institutional_manager_ciks: str = "1067983,1336528"
+    sec_user_agent: str = "StockSignal/1.0 (+https://stocksignal.pl)"
+
     # ── Action log (audit trail) ──────────────────────────────────────────────
     # Every API call and every background job is recorded: what was done, when,
     # how long it took and how it ended. See app/services/action_log.py.

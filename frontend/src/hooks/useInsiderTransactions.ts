@@ -42,6 +42,7 @@ export function useInsiderTransactions(
     }
 
     let cancelled = false
+    let poll: ReturnType<typeof setTimeout> | undefined
     const forceRefresh = pendingRefresh.current === ticker
     pendingRefresh.current = null
     setData((previous) => forceRefresh && previous?.ticker.toLowerCase() === ticker.toLowerCase()
@@ -50,14 +51,16 @@ export function useInsiderTransactions(
     setLoading(true)
     setFailed(false)
 
-    fetchInsiderTransactions(ticker, { includeAll, ...(forceRefresh ? { refresh: true } : {}) })
-      .then((result) => {
-        if (!cancelled) {
-          setData(result)
-          setLoading(false)
-        }
-      })
-      .catch((err: unknown) => {
+    const load = async (refresh = false) => {
+      try {
+        const result = await fetchInsiderTransactions(ticker, {
+          includeAll, ...(refresh ? { refresh: true } : {}),
+        })
+        if (cancelled) return
+        setData(result)
+        setLoading(Boolean(result.refreshing))
+        if (result.refreshing) poll = setTimeout(() => { void load() }, 2_000)
+      } catch (err: unknown) {
         if (!cancelled) {
           if (!(err instanceof ApiError && err.status === 404)) {
             console.warn('Insider transactions unavailable:', err)
@@ -65,10 +68,13 @@ export function useInsiderTransactions(
           }
           setLoading(false)
         }
-      })
+      }
+    }
+    void load(forceRefresh)
 
     return () => {
       cancelled = true
+      clearTimeout(poll)
     }
   }, [ticker, includeAll, reload])
 

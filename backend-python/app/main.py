@@ -65,6 +65,7 @@ from app.routers import (
     auth,
     custom_companies,
     filter_presets,
+    institutional,
     journal,
     long_term,
     portfolios,
@@ -392,6 +393,11 @@ async def lifespan(_app: FastAPI):
                     "job.database_startup", OUTCOME_FINISHED,
                     detail={"repositoryReady": True, "schedulerActive": True},
                 )
+                if "us" in served:
+                    from app.db.institutional_repository import InstitutionalRepository
+
+                    institutional.service.repository = InstitutionalRepository(session_factory)
+                    institutional.service.start()
 
             async def initialize_with_retry() -> None:
                 delay = _DB_RETRY_DELAY
@@ -447,6 +453,9 @@ async def lifespan(_app: FastAPI):
                 )
             )
 
+            if "us" in served:
+                institutional.service.start()
+
         action_log.log_job(
             "job.startup",
             OUTCOME_FINISHED,
@@ -469,6 +478,9 @@ async def lifespan(_app: FastAPI):
             scheduler.shutdown(wait=False)
         set_scheduler(None)
         set_live_prices(None)
+        await stocks.stop_insider_refreshes()
+        await stocks.stop_quote_loads()
+        await institutional.service.stop()
         action_log.log_job("job.shutdown", OUTCOME_FINISHED)
         # Flush the queued rows BEFORE the engine goes away, or the tail of the
         # log would be dropped exactly when a shutdown is worth explaining.
@@ -521,6 +533,7 @@ app.add_middleware(
 )
 
 app.include_router(stocks.router)
+app.include_router(institutional.router)
 app.include_router(long_term.router)
 app.include_router(admin.router)
 app.include_router(auth.router)

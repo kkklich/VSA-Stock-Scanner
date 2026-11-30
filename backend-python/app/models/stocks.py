@@ -1373,4 +1373,5 @@ class InsiderTransactionsResponse(_CamelModel):
     chart_markers: list[InsiderChartMarker] = Field(default_factory=list)
     by_insider: list[InsiderPersonSummary] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    refreshing: bool = False
 

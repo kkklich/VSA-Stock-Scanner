@@ -49,6 +49,15 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
 
+class InstitutionalManagerRow(Base):
+    """SEC filings and fetch status retained across application restarts."""
+
+    __tablename__ = "institutional_managers"
+
+    cik: Mapped[str] = mapped_column(String(10), primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
 class PortfolioRow(Base):
     """Private trade ledger, atomically updated under an owner lock and version check."""
 

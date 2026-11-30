@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Link } from 'react-router-dom'
-import { fireEvent, renderWithProviders, screen } from '../test/utils'
+import { fireEvent, renderWithProviders, screen, waitFor } from '../test/utils'
 import i18n from '../i18n'
 import en from '../i18n/locales/en.json'
 import type { ApiStockSignals } from '../api/stocksApi'
@@ -116,7 +116,7 @@ function mockData(over: Partial<ApiStockSignals> = {}) {
   })
 }
 
-it('updates the browser tab when opening and leaving stock pages', () => {
+it('updates the browser tab when opening and leaving stock pages', async () => {
   mockData({ ticker: 'VRC', name: 'Vercom S.A.' })
   const routes = () => (
     <>
@@ -126,6 +126,7 @@ it('updates the browser tab when opening and leaving stock pages', () => {
     </>
   )
   const { rerender } = renderWithProviders(routes(), { initialEntries: ['/stock/vrc'] })
+  await screen.findByTestId('chart')
   expect(document.title).toBe('Vercom')
 
   fireEvent.click(screen.getByRole('link', { name: 'Open KGH' }))
@@ -136,12 +137,13 @@ it('updates the browser tab when opening and leaving stock pages', () => {
   expect(document.title).toBe('KGHM Polska Miedz')
 
   fireEvent.click(screen.getByRole('link', { name: 'Leave stock page' }))
-  expect(document.title).toBe('StockPilot')
+  await waitFor(() => expect(document.title).toBe('StockPilot'))
 })
 
-it('opens the existing Constellation Software chart from its Toronto ticker', () => {
+it('opens the existing Constellation Software chart from its Toronto ticker', async () => {
   mockData({ ticker: 'CSU.US', name: 'Constellation Software Inc.', currency: 'CAD' })
   renderWithProviders(<App />, { initialEntries: ['/stock/CSU.TO'] })
+  await screen.findByTestId('chart')
 
   expect(useStockDetailMock).toHaveBeenCalledWith('csu.us', expect.any(String), '1d')
   expect(document.title).toBe('Constellation Software Inc.')
@@ -205,6 +207,7 @@ it('collapses and reopens the three stock sections independently', async () => {
   await i18n.changeLanguage('en')
   mockData()
   renderWithProviders(<App />, { initialEntries: ['/stock/kgh'] })
+  await screen.findByTestId('chart')
 
   const sections = [
     { title: en.insider.title, control: 'checkbox', name: en.insider.includeAllToggle },

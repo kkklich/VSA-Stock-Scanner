@@ -1,6 +1,6 @@
 // Fetch the trading-method catalogue (GET /api/stocks/methods) once, for the
-// dashboard's method selector. The catalogue is small and static per build, so
-// a single fetch on mount is plenty.
+// dashboard's method selector. Share reads between cards and page visits;
+// the catalogue is public and changes only when the server is updated.
 
 import { useEffect, useState } from 'react'
 import { fetchMethods, type ApiTradingMethod } from '../api/stocksApi'
@@ -12,18 +12,41 @@ export interface UseMethodsResult {
   error: string | null
 }
 
+const CACHE_MS = 5 * 60_000
+let catalogue: { methods: ApiTradingMethod[]; expiresAt: number } | null = null
+let pending: Promise<ApiTradingMethod[]> | null = null
+
+function cachedMethods(): ApiTradingMethod[] | null {
+  return catalogue && Date.now() < catalogue.expiresAt ? catalogue.methods : null
+}
+
+function loadMethods(): Promise<ApiTradingMethod[]> {
+  const cached = cachedMethods()
+  if (cached) return Promise.resolve(cached)
+  if (!pending) {
+    pending = fetchMethods()
+      .then(rows => {
+        // Also protect against an older server/catalogue during deployment.
+        const methods = rows.filter(method => isMethodActive(method.id))
+        catalogue = { methods, expiresAt: Date.now() + CACHE_MS }
+        return methods
+      })
+      .finally(() => { pending = null })
+  }
+  return pending
+}
+
 export function useMethods(): UseMethodsResult {
-  const [methods, setMethods] = useState<ApiTradingMethod[]>([])
-  const [loading, setLoading] = useState(true)
+  const [methods, setMethods] = useState<ApiTradingMethod[]>(() => cachedMethods() ?? [])
+  const [loading, setLoading] = useState(() => cachedMethods() === null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    fetchMethods()
+    loadMethods()
       .then((m) => {
         if (!cancelled) {
-          // Also protect against an older server/catalogue during deployment.
-          setMethods(m.filter((method) => isMethodActive(method.id)))
+          setMethods(m)
           setLoading(false)
         }
       })

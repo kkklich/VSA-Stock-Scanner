@@ -3,32 +3,43 @@
 // active route. "/" is the home page (Dashboard). Each stock has its own URL
 // at /stock/:ticker so links are shareable and indexable.
 
-import { useState } from 'react'
+import { Component, lazy, Suspense, useState, type ReactNode } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { Footer } from './components/Footer'
 import { DashboardPage } from './pages/DashboardPage'
-import { JournalPage } from './pages/JournalPage'
-import { PortfolioPage } from './pages/PortfolioPage'
-import { ChartsPage } from './pages/ChartsPage'
-import { ScannerPage } from './pages/ScannerPage'
-import { SectorHeatmapPage } from './pages/SectorHeatmapPage'
-import { VolumeSurgePage } from './pages/VolumeSurgePage'
-import { CapexPage } from './pages/CapexPage'
-import { LongTermPage } from './pages/LongTermPage'
-import { FiltersPage } from './pages/FiltersPage'
-import { SettingsPage } from './pages/SettingsPage'
-import { SystemPage } from './pages/SystemPage'
-import { HelpPage } from './pages/HelpPage'
-import { VsaKompendiumPage } from './pages/VsaKompendiumPage'
-import { EducationPage } from './pages/EducationPage'
-import { EducationArticlePage } from './pages/EducationArticlePage'
-import { LegalPage } from './pages/LegalPage'
-import { LoginPage } from './pages/LoginPage'
 import { usePageSeo } from './lib/seo'
 import { CLASSIC_VSA_ENABLED } from './lib/methodStatus'
+
+// Keep the dashboard ready on the first load. Charts, portfolio tools and the
+// Markdown reader/articles are downloaded only when their route is opened.
+const JournalPage = lazy(() => import('./pages/JournalPage').then(m => ({ default: m.JournalPage })))
+const PortfolioPage = lazy(() => import('./pages/PortfolioPage').then(m => ({ default: m.PortfolioPage })))
+const ChartsPage = lazy(() => import('./pages/ChartsPage').then(m => ({ default: m.ChartsPage })))
+const ScannerPage = lazy(() => import('./pages/ScannerPage').then(m => ({ default: m.ScannerPage })))
+const SectorHeatmapPage = lazy(() => import('./pages/SectorHeatmapPage').then(m => ({ default: m.SectorHeatmapPage })))
+const VolumeSurgePage = lazy(() => import('./pages/VolumeSurgePage').then(m => ({ default: m.VolumeSurgePage })))
+const CapexPage = lazy(() => import('./pages/CapexPage').then(m => ({ default: m.CapexPage })))
+const LongTermPage = lazy(() => import('./pages/LongTermPage').then(m => ({ default: m.LongTermPage })))
+const FiltersPage = lazy(() => import('./pages/FiltersPage').then(m => ({ default: m.FiltersPage })))
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })))
+const SystemPage = lazy(() => import('./pages/SystemPage').then(m => ({ default: m.SystemPage })))
+const HelpPage = lazy(() => import('./pages/HelpPage').then(m => ({ default: m.HelpPage })))
+const VsaKompendiumPage = lazy(() => import('./pages/VsaKompendiumPage').then(m => ({ default: m.VsaKompendiumPage })))
+const EducationPage = lazy(() => import('./pages/EducationPage').then(m => ({ default: m.EducationPage })))
+const EducationArticlePage = lazy(() => import('./pages/EducationArticlePage').then(m => ({ default: m.EducationArticlePage })))
+const LegalPage = lazy(() => import('./pages/LegalPage').then(m => ({ default: m.LegalPage })))
+const LoginPage = lazy(() => import('./pages/LoginPage').then(m => ({ default: m.LoginPage })))
+
+// A tab opened before a deployment may ask for an old page chunk. Keep the
+// navigation available and let the reader reload the current build explicitly.
+class PageBoundary extends Component<{ children: ReactNode; fallback: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() { return this.state.failed ? this.props.fallback : this.props.children }
+}
 
 /** Translation key (under `pageTitles`) for the top-bar title of the current path. */
 function titleKeyForPath(pathname: string): string {
@@ -70,7 +81,18 @@ function Layout() {
         />
 
         <main className="min-h-0 flex-1 overflow-y-auto">
-          <Outlet />
+          <PageBoundary key={pathname} fallback={
+            <div role="alert" className="space-y-3 p-6 text-sm text-slate-400">
+              <p>{t('common.pageLoadError')}</p>
+              <button type="button" className="text-emerald-400 underline" onClick={() => window.location.reload()}>
+                {t('common.reload')}
+              </button>
+            </div>
+          }>
+            <Suspense fallback={<p role="status" className="p-6 text-sm text-slate-400">{t('common.loading')}</p>}>
+              <Outlet />
+            </Suspense>
+          </PageBoundary>
           {/* Legal notice + publisher contact, on every page. */}
           <Footer />
         </main>
