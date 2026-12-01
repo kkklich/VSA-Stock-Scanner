@@ -3,9 +3,10 @@
 // Beyond the core VSA rating it can show one column per selected
 // trading method (VSA, Minervini Trend Template, …) plus a "Combined" column
 // that ranks companies across all the chosen methods together. The user picks
-// which methods appear via the Methods selector; the choice is sent to
+// which methods contribute via the Methods selector; the choice is sent to
 // GET /api/stocks/ranking (server-side sorted, filtered and paginated) and
-// persisted per browser. Rows load in pages of 25 with infinite scroll.
+// persisted per browser. Columns can hide their scores independently.
+// Rows load in pages of 25 with infinite scroll.
 
 import { CLASSIC_VSA_ENABLED } from '../lib/methodStatus'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -53,6 +54,9 @@ const PAGE_SIZE = 25
 
 /** localStorage key for the dashboard's selected trading methods. */
 const METHODS_KEY = 'stockpilot:dashboard-methods:v1'
+
+/** Display preferences are separate from methods used to calculate scores. */
+const HIDDEN_METHOD_COLUMNS_KEY = 'stockpilot:dashboard-hidden-method-columns:v1'
 
 /** Width the leading rank ("#") column adds to the table's minimum width. */
 const RANK_COLUMN_WIDTH = 60
@@ -104,8 +108,8 @@ export function DashboardPage() {
   const [signalFilter, setSignalFilter] = url.field('signal')
   const filtersActive = minRating > 0 || signalFilter !== 'all'
 
-  // Trading-method catalogue + the user's column selection. `null` = untouched,
-  // which means "show every method"; an explicit array (even empty) is a choice.
+  // Trading-method catalogue + the user's scoring selection. `null` = untouched,
+  // which means "use every method"; an explicit array (even empty) is a choice.
   // Which market the list shows — the top bar's switcher; "all" is allowed
   // (a rating has no unit, so markets can share one list).
   const { market } = useMarketScope({ allowAll: true })
@@ -195,6 +199,10 @@ export function DashboardPage() {
 
   // Which columns to show — shared with the Watchlist and Filters pages.
   const columns = useRankingColumns()
+  const [hiddenMethodColumns, setHiddenMethodColumns] = usePersistentState<string[]>(
+    HIDDEN_METHOD_COLUMNS_KEY,
+    [],
+  )
 
   // Rows from several markets at once are quoted in several currencies and can
   // even come from different sessions, so the table says so (see SessionNote
@@ -206,6 +214,11 @@ export function DashboardPage() {
   // wins when it is on — its "fired N days ago" half is already the Days-ago
   // column — and the method column takes over when the user hides it.
   const ratingColumnShown = columns.renderColumns.some((c) => c.key === 'rating')
+  const availableMethodColumns = useMemo(
+    () => selectedMethodDefs.filter((m) => !(ratingColumnShown && m.id === 'vsa')),
+    [selectedMethodDefs, ratingColumnShown],
+  )
+  const methodColumnsCustomized = availableMethodColumns.some((m) => hiddenMethodColumns.includes(m.id))
 
   // One column per selected trading method, plus the combined cross-method
   // score. These are built here rather than in the registry because they
@@ -215,8 +228,8 @@ export function DashboardPage() {
     () => [
       // Hiding VSA's column here is display-only: the combined score is still
       // computed by the backend over every selected method.
-      ...selectedMethodDefs
-        .filter((m) => !(ratingColumnShown && m.id === 'vsa'))
+      ...availableMethodColumns
+        .filter((m) => !hiddenMethodColumns.includes(m.id))
         .map(
           (m): RenderColumn => ({
             key: m.id,
@@ -240,7 +253,7 @@ export function DashboardPage() {
         cell: (row) => <CombinedScoreCell score={row.combinedScore} />,
       },
     ],
-    [selectedMethodDefs, ratingColumnShown, t],
+    [availableMethodColumns, hiddenMethodColumns, t],
   )
 
   // Method columns sit next to the Signal they qualify, not at the far right.
@@ -366,9 +379,22 @@ export function DashboardPage() {
             order={columns.order}
             onToggle={columns.toggle}
             onMove={columns.move}
-            onReset={columns.reset}
-            customized={columns.customized}
-            visibleCount={columns.count}
+            onReset={() => {
+              columns.reset()
+              setHiddenMethodColumns([])
+            }}
+            customized={columns.customized || methodColumnsCustomized}
+            visibleCount={tableColumns.length}
+            extraColumns={availableMethodColumns.map((m) => ({
+              key: m.id,
+              label: m.name,
+              checked: !hiddenMethodColumns.includes(m.id),
+              onToggle: () => setHiddenMethodColumns((previous) =>
+                previous.includes(m.id)
+                  ? previous.filter((id) => id !== m.id)
+                  : [...previous, m.id],
+              ),
+            }))}
           />
 
           <SortMenu

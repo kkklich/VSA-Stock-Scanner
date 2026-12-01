@@ -30,6 +30,15 @@ vi.mock('../hooks/useMethods', () => ({
         sourceUrl: null,
         direction: 'Bullish',
       },
+      ...[
+        ['minervini', 'Minervini Trend Template'],
+        ['breakout', 'Volume Breakout'],
+        ['vsa4', 'VSA V4'],
+        ['weinstein', 'Weinstein Stage 2'],
+        ['pocket_pivot', 'Pocket Pivot'],
+      ].map(([id, name]) => ({
+        id, name, description: name, source: 'Source', sourceUrl: null, direction: 'Bullish',
+      })),
     ],
     loading: false,
     error: null,
@@ -106,6 +115,51 @@ beforeEach(() => {
 })
 
 describe('DashboardPage ranking table', () => {
+  it('hides and restores each trading column in both layouts without changing ranking parameters', async () => {
+    const user = userEvent.setup()
+    renderWithProviders(<DashboardPage />)
+    const rankingParams = useInfiniteRankingMock.mock.calls.at(-1)?.[0]
+    await user.click(screen.getByRole('button', { name: /Columns/i }))
+
+    for (const name of ['Minervini Trend Template', 'Volume Breakout', 'VSA V4', 'Weinstein Stage 2', 'Pocket Pivot']) {
+      const checkbox = screen.getByRole('checkbox', { name })
+      expect(checkbox).toBeChecked()
+      // One header, two mobile cards, and the picker label.
+      expect(screen.getAllByText(name)).toHaveLength(4)
+      await user.click(checkbox)
+      expect(checkbox).not.toBeChecked()
+      expect(screen.getAllByText(name)).toHaveLength(1)
+      expect(useInfiniteRankingMock.mock.calls.at(-1)?.[0]).toEqual(rankingParams)
+      await user.click(checkbox)
+      expect(screen.getAllByText(name)).toHaveLength(4)
+    }
+  })
+
+  it('remembers hidden method columns after remount and restores them with Columns reset', async () => {
+    const user = userEvent.setup()
+    const view = renderWithProviders(<DashboardPage />)
+    await user.click(screen.getByRole('button', { name: /Columns/i }))
+    for (const name of ['Minervini Trend Template', 'Volume Breakout', 'VSA V4', 'Weinstein Stage 2', 'Pocket Pivot']) {
+      await user.click(screen.getByRole('checkbox', { name }))
+    }
+    view.unmount()
+    renderWithProviders(<DashboardPage />)
+    for (const name of ['Minervini Trend Template', 'Volume Breakout', 'VSA V4', 'Weinstein Stage 2', 'Pocket Pivot']) {
+      expect(screen.queryByText(name)).not.toBeInTheDocument()
+    }
+    expect(screen.getAllByText('Combined').length).toBeGreaterThan(0)
+    // The badge includes every visible data column (the rank is separate).
+    const columnCount = screen.getAllByRole('columnheader').length - 1
+    expect(screen.getByRole('button', { name: /Columns/i })).toHaveTextContent(`Columns${columnCount}`)
+    await user.click(screen.getByRole('button', { name: /Columns/i }))
+    await user.click(screen.getByRole('button', { name: 'Reset' }))
+    for (const name of ['Minervini Trend Template', 'Volume Breakout', 'VSA V4', 'Weinstein Stage 2', 'Pocket Pivot']) {
+      expect(screen.getByRole('checkbox', { name })).toBeChecked()
+      expect(screen.getAllByText(name)).toHaveLength(4)
+    }
+    expect(useInfiniteRankingMock.mock.calls.at(-1)?.[0].methods).toBeUndefined()
+  })
+
   it('restores search, favorites and multiple sort levels from a shared URL', () => {
     localStorage.setItem(FAVORITES_KEY, JSON.stringify({ PKN: true }))
     renderWithProviders(<DashboardPage />, {
