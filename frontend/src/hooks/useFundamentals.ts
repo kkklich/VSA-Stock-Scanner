@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react'
 import { fetchFundamentals, type ApiFundamentals } from '../api/stocksApi'
 import { ApiError } from '../api/client'
+import { useDataVersion } from './useDataVersion'
 
 export interface UseFundamentalsResult {
   data: ApiFundamentals | null
@@ -12,6 +13,7 @@ export interface UseFundamentalsResult {
 }
 
 export function useFundamentals(ticker: string | null): UseFundamentalsResult {
+  const version = useDataVersion()
   const [data, setData] = useState<ApiFundamentals | null>(null)
   const [loading, setLoading] = useState(false)
 
@@ -44,7 +46,7 @@ export function useFundamentals(ticker: string | null): UseFundamentalsResult {
     return () => {
       cancelled = true
     }
-  }, [ticker])
+  }, [ticker, version])
 
   return { data, loading }
 }

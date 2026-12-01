@@ -129,6 +129,16 @@ async def stock_holdings(ticker: str, user: Owner, repo: Repository, response: R
     return {"quantity": total, "wallets": wallets}
 
 
+def _value_wallets(rows, quotes):
+    return [
+        {
+            **{key: value for key, value in row.items() if key != "ledger"},
+            **valuation(row["ledger"], quotes, row["costMethod"]),
+        }
+        for row in rows
+    ]
+
+
 @router.get("")
 async def portfolios(
     user: Owner,
@@ -187,17 +197,17 @@ async def portfolios(
         if quote:
             quote["ageDays"] = max(0, (market.local_date(now) - quote["date"]).days)
             quotes[ticker] = quote
-    items = [
-        {
-            **{key: value for key, value in row.items() if key != "ledger"},
-            **valuation(row["ledger"], quotes, row["costMethod"]),
-        }
-        for row in rows
-    ]
+    async def value_wallets():
+        return await run_in_threadpool(_value_wallets, rows, quotes)
+
+    items = await repo.portfolios.summary_cache.run(
+        user.id, {"wallets": rows, "quotes": quotes}, value_wallets,
+    )
     return {
         "items": items,
         "summary": await portfolio_summary(
-            rows, items, history, today, history_start, wallet_baselines
+            rows, items, history, today, history_start, wallet_baselines,
+            cache=repo.portfolios.summary_cache, owner=user.id,
         ),
         "valuedAt": now,
     }

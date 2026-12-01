@@ -90,6 +90,34 @@ def create(client):
     return response.json()
 
 
+def test_repeated_reads_reuse_valuations_but_trade_and_owner_changes_do_not(client, monkeypatch):
+    from unittest.mock import Mock
+
+    import app.routers.portfolios as routes
+
+    work = Mock(wraps=routes._value_wallets)
+    monkeypatch.setattr(routes, "_value_wallets", work)
+    portfolio = trade(client, create(client)).json()
+    first = client.get("/api/portfolios")
+    again = client.get("/api/portfolios")
+    assert first.status_code == again.status_code == 200
+    assert first.json()["items"] == again.json()["items"]
+    assert work.call_count == 1
+    assert first.headers["cache-control"] == "private, no-store"
+
+    assert trade(client, portfolio, quantity="1").status_code == 201
+    changed = client.get("/api/portfolios")
+    assert changed.status_code == 200
+    assert changed.json()["items"] != first.json()["items"]
+    assert work.call_count == 2
+
+    client.owner.id = 2
+    private = client.get("/api/portfolios")
+    assert private.status_code == 200
+    assert private.json()["items"] == []
+    assert work.call_count == 3
+
+
 def trade(client, portfolio, **changes):
     payload = {
         "id": str(uuid4()),

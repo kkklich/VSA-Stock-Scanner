@@ -8,6 +8,7 @@
 import { apiFetch, apiFetchWithHeaders } from './client'
 import { serializeSort, type SortDir, type SortLevel } from '../lib/sorting'
 import type { Candle, SignalVerdict, VsaSignal } from '../types'
+import { readPublicData } from '../lib/publicDataCache'
 
 // Re-exported so a page can take the whole payload's vocabulary from this one
 // module (ChartsPage imports SignalVerdict alongside ChartInterval; the sort
@@ -62,7 +63,8 @@ export interface ApiCompany {
 
 /** Companies of one market, or of every served market (the default). */
 export async function fetchCompanies(market: string = 'all'): Promise<ApiCompany[]> {
-  return apiFetch<ApiCompany[]>(`/api/stocks?market=${encodeURIComponent(market)}`)
+  return readPublicData(`companies:${market}`, () =>
+    apiFetch<ApiCompany[]>(`/api/stocks?market=${encodeURIComponent(market)}`))
 }
 
 // ── GET /api/stocks/ranking ───────────────────────────────────────────────────
@@ -1147,9 +1149,8 @@ export interface ApiFundamentals {
 }
 
 export async function fetchFundamentals(ticker: string): Promise<ApiFundamentals> {
-  return apiFetch<ApiFundamentals>(
-    `/api/stocks/${encodeURIComponent(ticker)}/fundamentals`,
-  )
+  return readPublicData(`fundamentals:${ticker.toLowerCase()}`, () =>
+    apiFetch<ApiFundamentals>(`/api/stocks/${encodeURIComponent(ticker)}/fundamentals`))
 }
 
 // ── GET /api/stocks/{ticker}/volume ──────────────────────────────────────────

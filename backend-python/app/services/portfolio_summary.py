@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from app.markets import major_currency
 from app.services.portfolio import XTB_RECONCILIATION, holdings
 from app.services.portfolio_fx import get_portfolio_fx
+from app.services.portfolio_summary_cache import PortfolioSummaryCache
 
 SUMMARY_DAYS = 7
 MAX_PRICE_AGE_DAYS = 7
@@ -277,6 +278,7 @@ def _value_history(
 async def portfolio_summary(
     wallets, valued_wallets, quote_history, today: date, history_start: date,
     wallet_baselines: dict[str, date],
+    *, cache: PortfolioSummaryCache | None = None, owner: int | None = None,
 ) -> dict:
     baseline_days = {
         today - timedelta(days=1), today - timedelta(days=SUMMARY_DAYS), *wallet_baselines.values(),
@@ -311,11 +313,21 @@ async def portfolio_summary(
                       if value is not None)
     currencies.discard("PLN")
     rates = await get_portfolio_fx(start, today, currencies) if currencies else {}
-    current, history, changes, totals, wallet_summaries = await run_in_threadpool(
-        _value_history, [wallet["id"] for wallet in valued_wallets],
-        _historical_values(wallets, quote_history, chain(extra_days, chart_days)),
-        current_positions, stale_holdings, history_start, today, rates, wallet_baselines,
-    )
+    async def compute():
+        return await run_in_threadpool(
+            _value_history, [wallet["id"] for wallet in valued_wallets],
+            _historical_values(wallets, quote_history, chain(extra_days, chart_days)),
+            current_positions, stale_holdings, history_start, today, rates, wallet_baselines,
+        )
+
+    if cache is not None and owner is not None:
+        values = await cache.run(owner, {
+            "wallets": wallets, "valuedWallets": valued_wallets, "quotes": quote_history,
+            "today": today, "start": history_start, "baselines": wallet_baselines, "fx": rates,
+        }, compute)
+    else:
+        values = await compute()
+    current, history, changes, totals, wallet_summaries = values
     return {
         "currency": "PLN",
         "current": current,

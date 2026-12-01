@@ -17,6 +17,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { fetchRefreshStatus, type ApiRefreshStatus } from '../api/stocksApi'
+import { clearPublicDataCache } from '../lib/publicDataCache'
 
 /** How often an open page asks whether the data changed. */
 export const DATA_POLL_MS = 5 * 60_000
@@ -58,6 +59,7 @@ export function noteRefreshStatus(
   { bump = true }: { bump?: boolean } = {},
 ): void {
   const key = keyOf(status)
+  if (lastKey !== null && key !== lastKey) clearPublicDataCache()
   const changed = lastKey !== null && key !== lastKey && bump
   lastKey = key
   const liveMarkets = status.liveMarkets ?? {}

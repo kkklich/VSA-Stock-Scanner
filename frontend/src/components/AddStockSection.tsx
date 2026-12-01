@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { ApiError, apiFetch } from '../api/client'
 import { useAuth } from '../hooks/useAuth'
 import { useMarkets } from '../hooks/useMarkets'
+import { clearPublicDataCache } from '../lib/publicDataCache'
 
 const FIELD = 'mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-100'
 
@@ -37,6 +38,7 @@ function StockForm() {
         headers: { 'X-Expected-User-Id': String(user.id) },
         body: JSON.stringify({ ticker: ticker.trim(), name: name.trim(), country: country.trim(), market }),
       })
+      clearPublicDataCache()
       setSaved(stock)
       setTicker('')
       setName('')

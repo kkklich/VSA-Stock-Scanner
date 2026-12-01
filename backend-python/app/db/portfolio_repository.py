@@ -18,6 +18,7 @@ from app.services.portfolio import (
     trade_order,
     xtb_checkpoint,
 )
+from app.services.portfolio_summary_cache import PortfolioSummaryCache
 from app.services.xtb_import import ParsedImport, import_row_errors, prepare_import
 from app.services.xtb_reconciliation import reconciliation_view
 
@@ -280,6 +281,7 @@ async def broker_account_for_import(session, owner, portfolio_id, broker, curren
 class PortfolioRepository:
     def __init__(self, session_factory):
         self._session_factory = session_factory
+        self.summary_cache = PortfolioSummaryCache()
 
     async def get(self, owner, portfolio_id):
         async with self._session_factory() as session:

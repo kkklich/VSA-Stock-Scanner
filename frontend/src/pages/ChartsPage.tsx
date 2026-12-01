@@ -29,6 +29,7 @@ import { InvestmentCard } from '../components/InvestmentCard'
 import { InsiderActivityCard } from '../components/InsiderActivityCard'
 import { InstitutionalHoldingsCard } from '../components/InstitutionalHoldingsCard'
 import { StockHoldingsCard } from '../components/StockHoldingsCard'
+import { DeferredSection } from '../components/DeferredSection'
 import {
   Card,
   CardTitle,
@@ -529,6 +530,19 @@ function NoIntradayState({
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
+function VolumeSection({ ticker }: { ticker: string }) {
+  const { data, loading } = useTickerVolume(ticker)
+  return <VolumeCard data={data} loading={loading} />
+}
+
+function FundamentalsSection({ ticker, sector }: { ticker: string; sector: string | null }) {
+  const { data, loading } = useFundamentals(ticker)
+  return <div className="flex flex-col gap-4">
+    <FundamentalsCard data={data} loading={loading} sector={sector} />
+    <InvestmentCard data={data} loading={loading} />
+  </div>
+}
+
 export function ChartsPage() {
   const { t } = useTranslation()
   const { ticker: routeTicker = 'kgh' } = useParams<{ ticker: string }>()
@@ -556,13 +570,8 @@ export function ChartsPage() {
     document.title = tabTitle
   }, [tabTitle])
 
-  // Company fundamentals — fetched once here and shared by the Fundamentals and
-  // Investment cards (both read the same payload; one fetch, not two). Volume
-  // (RVOL) is fetched independently of the chart range, so it does not
-  // recompute as the user scrolls/zooms the chart.
-  const { data: fundamentals, loading: fundamentalsLoading } =
-    useFundamentals(ticker)
-  const { data: volume, loading: volumeLoading } = useTickerVolume(ticker)
+  // Insider/13F and personal holdings are also chart layers, so load them with
+  // the chart. Independent tools below mount only when approaching the viewport.
   const [includeAllInsider, setIncludeAllInsider] = useState(false)
   const {
     data: insiderData, loading: insiderLoading, error: insiderError, refresh: refreshInsiders,
@@ -1017,22 +1026,27 @@ export function ChartsPage() {
             onRefresh={marketOfTicker(ticker) === GPW_MARKET ? refreshInsiders : undefined}
           />
           {CLASSIC_VSA_ENABLED && <RatingHistoryCard ticker={ticker} />}
-          <TradeSimulationCard ticker={ticker} />
-          <JournalPanel ticker={ticker} data={data} overlays={overlays} signals={vsaChartSignals} loading={loading} />
+          <DeferredSection title={t('chart.simulation.title')}>
+            <TradeSimulationCard ticker={ticker} />
+          </DeferredSection>
+          <DeferredSection title={t('journal.title')}>
+            <JournalPanel ticker={ticker} data={data} overlays={overlays} signals={vsaChartSignals} loading={loading} />
+          </DeferredSection>
           {stockHoldings}
         </div>
 
         {/* Right: consolidated summary, volume, fundamentals / investment /
             rating / AI insight */}
         <div className="flex flex-col gap-4">
-          <AnalyticsSummaryCard ticker={ticker} />
-          <VolumeCard data={volume} loading={volumeLoading} />
-          <FundamentalsCard
-            data={fundamentals}
-            loading={fundamentalsLoading}
-            sector={data.sector}
-          />
-          <InvestmentCard data={fundamentals} loading={fundamentalsLoading} />
+          <DeferredSection title={t('chart.summary.title')}>
+            <AnalyticsSummaryCard ticker={ticker} />
+          </DeferredSection>
+          <DeferredSection title={t('chart.volume.title')}>
+            <VolumeSection ticker={ticker} />
+          </DeferredSection>
+          <DeferredSection title={t('chart.fundamentals.title')}>
+            <FundamentalsSection ticker={ticker} sector={data.sector} />
+          </DeferredSection>
           {CLASSIC_VSA_ENABLED && (
           <RatingCard
             currentRating={data.currentRating}
