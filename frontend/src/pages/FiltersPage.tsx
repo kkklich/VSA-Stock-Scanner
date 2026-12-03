@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { BookmarkPlus, Loader2, RotateCcw, X } from 'lucide-react'
 import { Card, InfoTip, Pagination } from '../components/ui'
 import { ColumnPicker } from '../components/ColumnPicker'
+import { InstitutionalReportsBrowser } from '../components/InstitutionalReportsBrowser'
 import { RankingCardList, RankingTable } from '../components/RankingTable'
 import { SessionNote } from '../components/SessionNote'
 import { LiveNote } from '../components/LivePrice'
@@ -43,6 +44,7 @@ import {
 } from '../lib/filterPresets'
 
 const PAGE_SIZE = 25
+const FILTER_KEYS = Object.keys(EMPTY_FILTERS) as (keyof ScreenFilters)[]
 const INSIDER_PERIODS = [1, 7, 30, 90, EMPTY_FILTERS.insiderDays, 180, 365]
 const warsawDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw' })
 
@@ -176,6 +178,7 @@ function numOrNull(raw: string): number | null {
 }
 
 const URL_FIELDS = {
+  institutionalTicker: textParam(),
   q: textParam(), sector: textParam('all'),
   minRating: numberParam(0, { max: 100, integer: true }), maxRating: numberParam(100, { max: 100, integer: true }),
   signal: enumParam<SignalVerdict | 'all'>('all', SIGNAL_OPTIONS),
@@ -204,7 +207,7 @@ export function FiltersPage() {
 
   const url = useUrlState(URL_FIELDS)
   const filters = useMemo(() => Object.fromEntries(
-    Object.keys(EMPTY_FILTERS).map((key) => [key, url.state[key as keyof ScreenFilters]]),
+    FILTER_KEYS.map((key) => [key, url.state[key]]),
   ) as unknown as ScreenFilters, [url.state])
   const setFilters = (action: React.SetStateAction<ScreenFilters>) => url.setState((previous) => ({
     ...previous, ...(typeof action === 'function' ? action(previous) : action),
@@ -226,7 +229,9 @@ export function FiltersPage() {
   const [activePresetId, setActivePresetId] = useState<string | null>(null)
 
   useEffect(() => {
-    const timer = setTimeout(() => setApplied(filters), 300)
+    const timer = setTimeout(() => setApplied(previous =>
+      FILTER_KEYS.every(key => previous[key] === filters[key]) ? previous : filters,
+    ), 300)
     return () => clearTimeout(timer)
   }, [filters])
 
@@ -265,7 +270,7 @@ export function FiltersPage() {
   }
 
   // Distinct sectors from the tracked-companies list, alphabetical.
-  const { companies } = useCompanies()
+  const { companies, loading: companiesLoading, error: companiesError } = useCompanies()
   const sectors = useMemo(() => {
     const set = new Set<string>()
     for (const c of companies) if (c.sector) set.add(c.sector)
@@ -384,6 +389,10 @@ export function FiltersPage() {
           it with one click.
         </p>
       </div>
+
+      <InstitutionalReportsBrowser companies={companies} loading={companiesLoading}
+        error={companiesError} ticker={url.state.institutionalTicker}
+        onSelect={ticker => url.setState(previous => ({ ...previous, institutionalTicker: ticker }))} />
 
       {/* Saved presets */}
       <Card className="flex flex-wrap items-center gap-2 px-4 py-3">
@@ -691,7 +700,7 @@ export function FiltersPage() {
                 const activity = e.target.value as InsiderActivity
                 url.setState((previous) => ({
                   ...previous, insiderActivity: activity,
-                  sort: activity !== 'all' && !isInsiderSort(previous.sort[0].key)
+                  sort: activity !== 'all' && !isInsiderSort(previous.sort[0]?.key ?? 'currentRating')
                     ? [{ key: 'insiderLatestTransaction', dir: 'desc' }] : previous.sort,
                 }))
                 setActivePresetId(null)

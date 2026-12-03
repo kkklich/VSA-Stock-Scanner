@@ -1,5 +1,17 @@
 {
   "institutional": {
+    "browser": {
+      "title": "13F reports",
+      "description": "Choose a US stock to browse quarterly holdings reported by followed institutional managers. This selection is independent of the stock screener below. Reports are available for US stocks only, excluding Bitcoin.",
+      "search": "Search US stocks by ticker or name",
+      "stock": "Stock for 13F reports",
+      "choose": "Choose a US stock",
+      "loading": "Loading US stocks…",
+      "error": "Could not load the stock list. Reload the page to try again.",
+      "noStocks": "No US stocks are available on this server.",
+      "noMatches": "No US stocks match your search.",
+      "openChart": "Open {{ticker}} chart and 13F disclosures"
+    },
     "title": "Institutional holdings · 13F",
     "legend": "13F disclosures",
     "note": "Quarter-end holdings, usually filed within 45 days. Changes compare reported shares with the previous quarter; they can reflect splits or reporting changes. These are not trade dates or purchase prices. Short positions and options are excluded. Chart markers use disclosure dates (after-close filings move to the next session); daily/weekly charts only.",

@@ -1,5 +1,17 @@
 {
   "institutional": {
+    "browser": {
+      "title": "Raporty 13F",
+      "description": "Wybierz spółkę z USA, aby przeglądać kwartalne udziały raportowane przez obserwowanych zarządzających. Ten wybór jest niezależny od filtrów akcji poniżej. Raporty są dostępne tylko dla akcji z USA, z wyłączeniem Bitcoina.",
+      "search": "Szukaj akcji z USA po tickerze lub nazwie",
+      "stock": "Spółka do raportów 13F",
+      "choose": "Wybierz spółkę z USA",
+      "loading": "Wczytywanie akcji z USA…",
+      "error": "Nie udało się wczytać listy spółek. Odśwież stronę, aby spróbować ponownie.",
+      "noStocks": "Na tym serwerze nie ma dostępnych akcji z USA.",
+      "noMatches": "Brak akcji z USA pasujących do wyszukiwania.",
+      "openChart": "Otwórz wykres {{ticker}} i publikacje 13F"
+    },
     "title": "Udziały instytucji · 13F",
     "legend": "Raporty 13F",
     "note": "Stan na koniec kwartału, zwykle publikowany w ciągu 45 dni. Zmiany porównują raportowaną liczbę akcji z poprzednim kwartałem; mogą wynikać ze splitów lub zmian raportowania. To nie są daty transakcji ani ceny zakupu. Pozycje krótkie i opcje są wyłączone. Znaczniki wskazują publikację (po zamknięciu sesji trafiają na kolejną sesję); tylko wykresy dzienne i tygodniowe.",
