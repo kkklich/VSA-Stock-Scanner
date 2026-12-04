@@ -26,7 +26,9 @@ function show(auth: AuthContextValue) {
   </AuthContext.Provider>)
 }
 
-const submit = () => within(screen.getByLabelText('Password').closest('form')!).getByRole('button')
+// Registration includes the password requirements in the field's label.
+const passwordInput = () => screen.getByLabelText(/^Password/)
+const submit = () => within(passwordInput().closest('form')!).getByRole('button')
 
 describe('sign-in and registration page', () => {
   it('submits sign-in details and prevents repeat submissions while waiting', async () => {
@@ -65,7 +67,7 @@ describe('sign-in and registration page', () => {
     show(auth)
     await user.click(screen.getByRole('button', { name: 'Create account' }))
     await user.type(screen.getByLabelText('E-mail'), 'person@example.com')
-    await user.type(screen.getByLabelText('Password'), 'long-password')
+    await user.type(passwordInput(), 'long-password')
     await user.click(submit())
     expect(auth.signUp).toHaveBeenCalledWith('person@example.com', 'long-password', undefined)
     expect(auth.signIn).not.toHaveBeenCalled()
