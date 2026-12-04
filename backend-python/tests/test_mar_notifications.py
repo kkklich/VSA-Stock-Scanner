@@ -1,5 +1,6 @@
 """Regression coverage for Polish MAR forms and GPW report discovery."""
 
+import asyncio
 from datetime import date
 from unittest.mock import AsyncMock
 
@@ -161,20 +162,28 @@ async def test_attachment_details_replace_report_container(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_live_transactions_survive_repeat_requests_without_database(monkeypatch):
-    from app.routers.stocks import _espi_client, _load_ticker_insider_transactions
+    from app.routers import stocks
     from app.services.cache import TTLCache
 
+    monkeypatch.setattr(stocks, "_insider_refresh_tasks", {})
+    monkeypatch.setattr(stocks._espi_client, "warnings", [])
     tx, = parse_mar_text(FORM, STUB)
     fetch = AsyncMock(return_value=[tx])
-    monkeypatch.setattr(_espi_client, "get_company_insider_transactions", fetch)
+    monkeypatch.setattr(stocks._espi_client, "get_company_insider_transactions", fetch)
     cache = TTLCache()
     kwargs = dict(
         company=None, market="gpw", currency="PLN", repo=None, stooq=None, cache=cache
     )
-    assert await _load_ticker_insider_transactions("TEST", **kwargs) == [tx]
-    # Date filters must not discard the underlying cached history.
-    assert await _load_ticker_insider_transactions(
-        "TEST", from_date=date(2026, 9, 17), **kwargs
-    ) == []
-    assert await _load_ticker_insider_transactions("TEST", **kwargs) == [tx]
-    fetch.assert_awaited_once()
+    try:
+        # A cold request returns immediately while the provider refreshes in the background.
+        assert await stocks._load_ticker_insider_transactions("TEST", **kwargs) == []
+        await asyncio.wait_for(stocks._insider_refresh_tasks[cache, "TEST"], timeout=1)
+        assert await stocks._load_ticker_insider_transactions("TEST", **kwargs) == [tx]
+        # Date filters must not discard the underlying cached history.
+        assert await stocks._load_ticker_insider_transactions(
+            "TEST", from_date=date(2026, 9, 17), **kwargs
+        ) == []
+        assert await stocks._load_ticker_insider_transactions("TEST", **kwargs) == [tx]
+        fetch.assert_awaited_once()
+    finally:
+        await stocks.stop_insider_refreshes()
