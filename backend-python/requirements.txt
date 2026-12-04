@@ -1,6 +1,9 @@
 # StockPilot Python backend — runtime dependencies.
-# Pinned to compatible minimum versions; bump deliberately.
-fastapi>=0.110,<1.0
+# Upgrade the framework deliberately: later FastAPI releases add native
+# OpenTelemetry logging, so an unconstrained minor upgrade can break every API
+# request with an incompatible get_logger() signature. Keep CI and runtime on
+# the version verified by the application's API tests.
+fastapi==0.138.2
 uvicorn[standard]>=0.29,<1.0
 httpx>=0.27,<1.0
 beautifulsoup4>=4.12,<5.0
