@@ -123,6 +123,9 @@ html,
 body,
 #root {
   height: 100%;
+  /* The app's <main> owns page scrolling; keep the document from adding
+     a second scrollbar alongside it. */
+  overflow: hidden;
 }
 
 body {

@@ -552,6 +552,7 @@ class PortfolioRepository:
                         response(row)["transactions"],
                         row.cost_method,
                         checkpoint=checkpoint,
+                        enrich_execution_times=True,
                     )
                     if plan["errors"]:
                         raise PortfolioError(
@@ -565,7 +566,7 @@ class PortfolioRepository:
                         )
                     if plan["ledgerError"]:
                         raise PortfolioError(plan["ledgerError"])
-                    if plan["ready"]:
+                    if plan["ready"] or plan["enrichedExecutionTimes"]:
                         row.transactions = (
                             [*plan["ledger"], checkpoint] if checkpoint else plan["ledger"]
                         )
@@ -577,7 +578,13 @@ class PortfolioRepository:
                             "skipped": 0,
                             "version": row.version,
                             "brokerAccountId": row.broker_account_id,
-                            "warnings": parsed.warnings,
+                            "warnings": [
+                                *parsed.warnings,
+                                *(
+                                    ["execution_time_added"]
+                                    if plan["enrichedExecutionTimes"] else []
+                                ),
+                            ],
                         }
                     )
                 return results

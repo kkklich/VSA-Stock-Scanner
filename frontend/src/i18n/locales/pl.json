@@ -1322,6 +1322,8 @@
     "brokerAccountIdValue": "Rachunek XTB {{id}}",
     "brokerAccountCurrencyValue": "Waluta rachunku {{currency}}",
     "create": "Nowy portfel",
+    "createEmpty": "Utwórz portfel",
+    "createHint": "Utwórz pusty portfel bez pliku Excel. Podaj nazwę i brokera, a następnie dodaj transakcje ręcznie lub zaimportuj je później.",
     "save": "Zapisz",
     "cancel": "Anuluj",
     "edit": "Edytuj",

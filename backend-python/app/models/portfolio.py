@@ -1,6 +1,7 @@
 """Validated account portfolio commands; monetary values remain decimal strings."""
 
-from datetime import date
+import re
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -140,6 +141,7 @@ class ImportTransaction(TransactionDetails):
     execution_id: (
         Annotated[str, StringConstraints(strict=True, pattern=r"^[A-Za-z0-9_-]{1,80}$")] | None
     ) = Field(default=None, alias="executionId")
+    executed_at: datetime | None = Field(default=None, alias="executedAt")
     # An absent commission requires review; zero must be supplied explicitly.
     fees: Decimal = Field(
         ge=0,
@@ -148,6 +150,35 @@ class ImportTransaction(TransactionDetails):
         decimal_places=8,
         allow_inf_nan=False,
     )
+
+    @field_validator("executed_at", mode="before")
+    @classmethod
+    def execution_timestamp_valid(cls, value):
+        if value is not None and (
+            not isinstance(value, str)
+            or not re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?"
+                r"(?:Z|[+-]\d{2}:\d{2})?",
+                value,
+            )
+        ):
+            raise ValueError("executedAt must be an ISO timestamp with hours and minutes")
+        return value
+
+    @model_validator(mode="after")
+    def execution_date_matches(self):
+        from zoneinfo import ZoneInfo
+
+        if self.executed_at is not None:
+            local = self.executed_at
+            if local.tzinfo is not None:
+                try:
+                    local = local.astimezone(ZoneInfo("Europe/Warsaw"))
+                except OverflowError as error:
+                    raise ValueError("executedAt is outside the supported date range") from error
+            if local.date() != self.date:
+                raise ValueError("executedAt must match the transaction date in Europe/Warsaw")
+        return self
 
 
 class ImportTransactions(Command):

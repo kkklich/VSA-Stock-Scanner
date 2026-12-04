@@ -1,0 +1,216 @@
+{
+  "name": "XTB transactions - daily - fixed",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyDay",
+              "hour": 10,
+              "minute": 0
+            }
+          ]
+        },
+        "simple": true,
+        "filters": {
+          "q": "subject:(Najważniejsze informacje na temat zleceń) label:xtb",
+          "readStatus": "both"
+        },
+        "maxResults": 50
+      },
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -496,
+        -48
+      ],
+      "id": "5e852771-6bea-4806-87e1-57898cd06bce",
+      "name": "Gmail Trigger",
+      "notes": "Select the existing Gmail credential. Checks new matching emails daily at 10:00 Europe/Warsaw. Search must match the email subject, not the PDF title."
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "messageId": "={{ $json.id}}",
+        "simple": false,
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        -256,
+        -48
+      ],
+      "id": "6d7ea044-f5e5-4df3-9250-38214b6e9c9a",
+      "name": "Get a message",
+      "webhookId": "d73173c3-b0b4-44bd-97d9-58e1b205bf8f",
+      "notes": "Select the same Gmail credential as in Gmail Trigger."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "pythonNative",
+        "pythonCode": "attachments = _item.get(\"binary\", {})\n\npdfs = [\n    file\n    for file in attachments.values()\n    if file.get(\"fileName\", \"\").lower().endswith(\".pdf\")\n]\n\nif len(pdfs) != 1:\n    raise ValueError(\n        f\"Expected one PDF attachment. Found {len(pdfs)}.\"\n    )\n\npdf = pdfs[0]\n\nreturn {\n    \"json\": {\n        \"fileName\": pdf[\"fileName\"]\n    },\n    \"binary\": {\n        \"report\": pdf\n    }\n}\n\n\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -32,
+        -48
+      ],
+      "id": "a1adeed2-389f-445a-81c7-4a204b7f0845",
+      "name": "Read files"
+    },
+    {
+      "parameters": {
+        "operation": "binaryToPropery",
+        "binaryPropertyName": "report",
+        "destinationKey": "pdfBase64",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        144,
+        -48
+      ],
+      "id": "dd6c5993-e8e5-40ba-8545-0b317c771ca4",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "pythonNative",
+        "pythonCode": "\"\"\"Paste into a native Python Code node in Run Once for Each Item mode.\n\nAppend: return {\"json\": transform_item(_item[\"json\"])}\nInput comes from Extract From File, with pdfBase64 as its destination field.\nThe Python runner supplies STOCKPILOT_XTB_STATEMENT_PASSWORD through its environment.\n\"\"\"\n\nimport base64\nimport os\nimport re\nimport unicodedata\nfrom datetime import datetime\nfrom decimal import Decimal, InvalidOperation\nfrom io import BytesIO\nfrom uuid import NAMESPACE_URL, uuid5\n\nfrom pypdf import PdfReader\nfrom pypdf.errors import DependencyError, PyPdfError\n\nMAX_BYTES = 5 * 1024 * 1024\nMAX_PAGES = 40\nMAX_ORDERS = 1000\n\n# Zero commission confirmed by the user for these orders in this report only.\n# A commission printed in the PDF, or supplied explicitly, takes precedence.\nCONFIRMED_SUMMARY_FEES = {\n    (\"51412920\", \"2026-12-01\", \"2977963993\"): \"0\",\n    (\"51412920\", \"2026-12-01\", \"2978117909\"): \"0\",\n}\n\n# Execution times verified against the full DailyStatement supplied by the user.\n# Short summaries without a time column cannot supply times for other reports.\nCONFIRMED_SUMMARY_TIMES = {\n    (\"51412920\", \"2026-12-01\", \"2977963993\"): \"12:36:46\",\n    (\"51412920\", \"2026-12-01\", \"2978117909\"): \"13:14:10\",\n}\n\n\ndef plain(value):\n    value = value.replace(\"ł\", \"l\").replace(\"Ł\", \"L\")\n    return unicodedata.normalize(\"NFKD\", value).encode(\"ascii\", \"ignore\").decode().lower()\n\n\ndef polish_datetime(value):\n    if not re.fullmatch(r\"\\d{2}\\.\\d{2}\\.\\d{4}(?: \\d{2}:\\d{2}(?::\\d{2})?)?\", value):\n        raise ValueError(\"A report date or execution time could not be read reliably.\")\n    date_text, separator, time_text = value.partition(\" \")\n    day, month, year = date_text.split(\".\")\n    iso_value = f\"{year}-{month}-{day}\"\n    if separator:\n        iso_value += \"T\" + time_text\n    return datetime.fromisoformat(iso_value)\n\n\ndef number(value, *, positive=False, absolute=False):\n    cleaned = re.sub(r\"\\s+\", \"\", value).replace(\"\\u2212\", \"-\")\n    if not re.fullmatch(r\"[+-]?\\d+(?:[,.]\\d+)?\", cleaned):\n        raise ValueError(\"A numeric cell could not be read reliably.\")\n    result = Decimal(cleaned.replace(\",\", \".\"))\n    if absolute:\n        result = abs(result)\n    if result < 0 or (positive and result == 0):\n        raise ValueError(\"A transaction contains an invalid quantity, price or fee.\")\n    if result > Decimal(\"1000000000000\") or result.as_tuple().exponent < -8:\n        raise ValueError(\"A transaction exceeds the portfolio API's numeric limits.\")\n    return result\n\n\ndef header_columns(line):\n    labels = {\n        re.sub(r\"\\s+\", \" \", plain(part.group().strip())): part.start()\n        for part in re.finditer(r\"\\S(?:.*?\\S)?(?=\\s{2,}|$)\", line)\n    }\n    if \"symbol, ktorego\" in labels:\n        labels[\"symbol\"] = labels[\"symbol, ktorego\"]\n    required = {\n        \"symbol\": (\"symbol\", \"nazwa\"),\n        \"quantity\": (\"wolumen\", \"data i czas\"),\n        \"time\": (\"data i czas\", \"zlecenie\"),\n        \"price\": (\"cena\", \"cena calkowita\"),\n        \"asset\": (\"klasa aktywow\", \"waluta\"),\n        \"currency\": (\"waluta\", \"kurs\"),\n        \"fx\": (\"koszty\", \"prowizja\"),\n        \"fees\": (\"prowizja\", \"laczne koszty\"),\n    }\n    missing = sorted({label for pair in required.values() for label in pair} - labels.keys())\n    if missing:\n        raise ValueError(\"Unrecognized transaction columns: \" + \", \".join(missing))\n    columns = {key: slice(labels[start], labels[end]) for key, (start, end) in required.items()}\n    if any(column.start >= column.stop for column in columns.values()):\n        raise ValueError(\"The transaction columns overlap in the extracted PDF text.\")\n    return columns\n\n\ndef account_summary(lines):\n    pattern = re.compile(r\"\\b(?:konto|numer rachunku)\\s{2,}(waluta rachunku)\\s{2,}(saldo)\")\n    for index, line in enumerate(lines[:-1]):\n        match = pattern.search(plain(line))\n        if match:\n            values = lines[index + 1]\n            account = values[match.start() : match.start(1)].strip()\n            currency = values[match.start(1) : match.start(2)].strip()\n            if not re.fullmatch(r\"\\d{1,32}\", account):\n                raise ValueError(\"The XTB account number could not be read reliably.\")\n            if not re.fullmatch(r\"[A-Z]{3}\", currency):\n                raise ValueError(\"The account currency could not be read reliably.\")\n            return account, currency\n    return None\n\n\ndef transaction_row(order, line, continuation, columns, report_date, account_currency, side):\n    values = {key: line[column].strip() for key, column in columns.items()}\n    time_continuation = continuation[columns[\"time\"]].strip()\n    if re.fullmatch(r\"\\d{2}:\\d{2}(?::\\d{2})?\", time_continuation):\n        values[\"time\"] += \" \" + time_continuation\n    asset_continuation = continuation[columns[\"asset\"]].strip()\n    if plain(asset_continuation).startswith(\"dot\"):\n        values[\"asset\"] += \" \" + asset_continuation\n    asset = re.sub(r\"[^a-z]\", \"\", plain(values[\"asset\"]))\n    if asset not in {\"akcja\", \"akcje\", \"prawaulamkowedotakcji\", \"prawoulamkowedotakcji\"}:\n        raise ValueError(\"An asset type requires manual review: \" + values[\"asset\"])\n\n    executed = polish_datetime(values[\"time\"])\n    if executed.date() != report_date:\n        raise ValueError(\"A transaction date differs from the report date.\")\n    symbol = values[\"symbol\"].upper()\n    if not re.fullmatch(r\"[A-Z0-9][A-Z0-9.\\-]{0,29}\", symbol):\n        raise ValueError(\"A stock symbol could not be read reliably.\")\n    ticker = symbol.lower()\n    for suffix, replacement in {\n        \".pl\": \"\",\n        \".wa\": \"\",\n        \".fr\": \".pa\",\n        \".nl\": \".as\",\n        \".uk\": \".l\",\n    }.items():\n        if ticker.endswith(suffix):\n            ticker = ticker[: -len(suffix)] + replacement\n            break\n\n    currency = values[\"currency\"]\n    if currency not in {\"PLN\", \"USD\", \"EUR\", \"GBP\", \"GBp\"}:\n        raise ValueError(\"Unsupported or unreadable stock currency: \" + currency)\n    fees = number(values[\"fees\"], absolute=True)\n    if fees and currency != account_currency:\n        raise ValueError(\"The fee currency differs from the stock currency and needs review.\")\n    fx_cost = number(values[\"fx\"], absolute=True) if values[\"fx\"] else Decimal(0)\n    execution_key = executed.isoformat(timespec=\"seconds\").replace(\"-\", \"\").replace(\":\", \"\")\n    reference = f\"xtb:daily/{order}/{execution_key}/{symbol}:{side}\"\n    return {\n        \"orderId\": order,\n        \"sourceId\": reference,\n        **(\n            {\"executedAt\": executed.isoformat(timespec=\"microseconds\")}\n            if \" \" in values[\"time\"] else {}\n        ),\n        \"transaction\": {\n            \"id\": str(uuid5(NAMESPACE_URL, reference)),\n            \"ticker\": ticker,\n            \"date\": executed.date().isoformat(),\n            \"side\": side,\n            \"quantity\": format(number(values[\"quantity\"], positive=True), \"f\"),\n            \"price\": format(number(values[\"price\"], positive=True), \"f\"),\n            \"fees\": format(fees, \"f\"),\n            \"currency\": currency,\n        },\n    }, bool(fx_cost)\n\n\ndef parse_pages(pages):\n    page_lines = [[line for line in page.splitlines() if line.strip()] for page in pages]\n    first_page = page_lines[0]\n    title_text = re.sub(r\"\\s+\", \" \", plain(pages[0]))\n    title = re.search(r\"potwierdzenie zlecen wykonanych w dniu\\s+(\\d{2}\\.\\d{2}\\.\\d{4})\", title_text)\n    if title is None:\n        raise ValueError(\"The expected Polish XTB DailyStatement title was not found.\")\n    report_date = polish_datetime(title[1]).date()\n    account = account_summary(first_page)\n    if account is None:\n        raise ValueError(\"The account-summary columns were not recognized.\")\n    account_id, account_currency = account\n    transactions = []\n    row_references = set()\n    section = None\n    section_heading = None\n    remaining = 0\n    total = 0\n    fx_cost = False\n\n    for lines in page_lines:\n        repeated_account = account_summary(lines)\n        if repeated_account is not None and repeated_account != account:\n            raise ValueError(\"The report contains inconsistent XTB accounts.\")\n        columns = None\n        for index, line in enumerate(lines):\n            normalized = re.sub(r\"\\s+\", \" \", plain(line.strip()))\n            if normalized.startswith(\"wykonane zlecenia\"):\n                section_heading = normalized\n                match = re.fullmatch(\n                    r\"wykonane zlecenia (kupna|sprzedazy)\\b.*?\\(\\s*(\\d+)\\s*\\)\", normalized\n                )\n                if match is None:\n                    raise ValueError(\"An executed-order section heading was not recognized.\")\n                new_section = match.groups()\n                if remaining and new_section != section:\n                    raise ValueError(\"The preceding section has unread transaction rows.\")\n                if not remaining:\n                    section = new_section\n                    remaining = int(match[2])\n                    total += remaining\n                    if total > MAX_ORDERS:\n                        raise ValueError(\n                            \"The report exceeds the existing 1,000-order import limit.\"\n                        )\n                columns = None\n            elif section and re.match(r\"nr numer zlecenia\\b\", normalized):\n                columns = header_columns(line)\n            elif section and (order := re.match(r\"\\s*(\\d+)\\s+(\\d{1,24})(?=\\s)\", line)):\n                if remaining == 0 or columns is None:\n                    raise ValueError(\n                        \"A transaction row has missing columns or an unexpected count.\"\n                    )\n                following = lines[index + 1] if index + 1 < len(lines) else \"\"\n                side = \"buy\" if section[0] == \"kupna\" else \"sell\"\n                # Separate numbered rows can be identical partial executions of one order.\n                # Repeated extraction of the same numbered row is still ambiguous.\n                row_reference = (section_heading, int(order[1]))\n                if row_reference in row_references:\n                    raise ValueError(\"A repeated statement row needs manual review.\")\n                row_references.add(row_reference)\n                trade, has_fx = transaction_row(\n                    order[2], line, following, columns, report_date, account_currency, side\n                )\n                transactions.append(trade)\n                remaining -= 1\n                fx_cost |= has_fx\n    if section is None or remaining:\n        raise ValueError(\"The extracted transaction count does not match the report headings.\")\n    order_counts = {}\n    for entry in transactions:\n        order_counts[entry[\"orderId\"]] = order_counts.get(entry[\"orderId\"], 0) + 1\n    occurrences = {}\n    for entry in transactions:\n        if order_counts[entry[\"orderId\"]] == 1:\n            continue\n        # The PDF has no broker execution ID. Derive a stable statement identity\n        # from account, order, execution time, symbol/side and occurrence at that\n        # time. Exclude amounts so corrected amounts conflict on retry.\n        reference = entry[\"sourceId\"]\n        occurrences[reference] = occurrences.get(reference, 0) + 1\n        execution_id = str(\n            uuid5(\n                NAMESPACE_URL, f\"xtb:daily-fill/{account_id}/{reference}/{occurrences[reference]}\"\n            )\n        )\n        entry[\"executionId\"] = execution_id\n        entry[\"sourceId\"] = f\"{reference}/{execution_id}\"\n        entry[\"transaction\"][\"id\"] = str(uuid5(NAMESPACE_URL, entry[\"sourceId\"]))\n    return {\n        \"status\": \"ready\",\n        \"konto\": account_id,\n        \"brokerAccountId\": account_id,\n        \"brokerAccountCurrency\": account_currency,\n        \"reportDate\": report_date.isoformat(),\n        \"transactions\": transactions,\n        \"warnings\": [\"fx_cost_not_imported\"] if fx_cost else [],\n    }\n\n\ndef summary_columns(line):\n    cells = list(re.finditer(r\"\\S(?:.*?\\S)?(?=\\s{2,}|$)\", line))\n    fields = {\n        \"order\": \"nr zlecenia\",\n        \"side\": \"zlecenie\",\n        \"symbol\": \"symbol instrumentu bazowego\",\n        \"quantity\": \"wolumen\",\n        \"currency\": \"waluta instrumentu\",\n        \"price\": \"cena realizacji zlecenia\",\n        \"fees\": \"prowizja\",\n        \"time\": \"data i czas\",\n    }\n    columns = {}\n    for index, cell in enumerate(cells):\n        label = re.sub(r\"\\s+\", \" \", plain(cell.group().strip()))\n        for key, expected in fields.items():\n            if label == expected or (key in {\"currency\", \"time\"} and label.startswith(expected)):\n                stop = cells[index + 1].start() if index + 1 < len(cells) else None\n                columns[key] = slice(cell.start(), stop)\n    if not (fields.keys() - {\"fees\", \"time\"}) <= columns.keys():\n        raise ValueError(\"The order-summary table columns were not recognized.\")\n    return columns\n\n\ndef order_badges(page):\n    objects = page[\"/Resources\"].get(\"/XObject\", {})\n    badges = []\n\n    def capture(operator, operands, matrix, text_matrix):\n        if operator != b\"Do\" or not operands or operands[0] not in objects:\n            return\n        image = objects[operands[0]].get_object()\n        if image.get(\"/Subtype\") != \"/Image\":\n            return\n        width, height = image.get(\"/Width\"), image.get(\"/Height\")\n        if (width, height) != (108, 42):\n            return\n        mask = image.get(\"/SMask\")\n        mask_data = mask.get_object().get_data() if mask is not None else b\"\"\n        reference = (\n            f\"xtb-side/{width}/{height}/\"\n            + base64.b64encode(image.get_data()).decode(\"ascii\")\n            + \"/\"\n            + base64.b64encode(mask_data).decode(\"ascii\")\n        )\n        # This exact image was visually verified as \"Kupno\" in both supplied PDFs.\n        known_badges = {\"8d1cf3a6-b5d6-5d7d-b17b-2ecdc991cba0\": \"buy\"}\n        side = known_badges.get(str(uuid5(NAMESPACE_URL, reference)))\n        badges.append((float(matrix[5]), float(matrix[4]), side))\n\n    page.extract_text(visitor_operand_before=capture)\n    return [side for y, x, side in sorted(badges, key=lambda value: (-value[0], value[1]))]\n\n\ndef parse_order_summary(pages, confirmed_orders, page_badges=None):\n    title = re.search(\n        r\"najwazniejsze informacje na temat zlecen wykonanych w dniu\\s+(\\d{2}\\.\\d{2}\\.\\d{4})\",\n        re.sub(r\"\\s+\", \" \", plain(pages[0])),\n    )\n    if title is None:\n        raise ValueError(\"The XTB order-summary report date was not found.\")\n    report_date = polish_datetime(title[1]).date()\n    candidates = []\n    account_id = None\n    row_numbers = set()\n    order_counts = {}\n    confirmed_nonzero_fees = set()\n    missing = []\n    transactions = []\n    sides = {\"buy\": \"buy\", \"kupno\": \"buy\", \"sell\": \"sell\", \"sprzedaz\": \"sell\"}\n\n    for page_index, page in enumerate(pages):\n        lines = [line for line in page.splitlines() if line.strip()]\n        columns = None\n        badges = page_badges[page_index] if page_badges is not None else []\n        row_count = sum(bool(re.match(r\"\\s*\\d+\\s+\\d{1,24}\\s+\", line)) for line in lines)\n        row_index = 0\n        for index, line in enumerate(lines):\n            normalized = re.sub(r\"\\s+\", \" \", plain(line.strip()))\n            if \"imie i nazwisko\" in normalized and re.search(r\"\\bkonto\\b\", plain(line)):\n                if index + 1 >= len(lines):\n                    raise ValueError(\"The order-summary account number is missing.\")\n                # The value may start a character left of its heading in PDF layout\n                # text. Slicing at the heading can silently drop a leading digit.\n                account_value = re.search(r\"(?:^|\\s)(\\d{1,32})\\s*$\", lines[index + 1])\n                if account_value is None:\n                    raise ValueError(\"The order-summary account number is unreadable.\")\n                value = account_value[1]\n                if account_id is not None and account_id != value:\n                    raise ValueError(\"The report contains inconsistent XTB accounts.\")\n                account_id = value\n            elif \"nr zlecenia\" in normalized and \"symbol instrumentu bazowego\" in normalized:\n                columns = summary_columns(line)\n            elif re.match(r\"\\s*\\d+\\s+\\d{1,24}\\s+\", line):\n                if columns is None:\n                    raise ValueError(\"An order row has no recognized table header.\")\n                values = {key: line[column].strip() for key, column in columns.items()}\n                order = values[\"order\"]\n                symbol = values[\"symbol\"].upper()\n                if not re.fullmatch(r\"\\d{1,24}\", order):\n                    raise ValueError(\"An invalid order number needs review.\")\n                row_number = int(line.split(maxsplit=1)[0])\n                if row_number in row_numbers:\n                    raise ValueError(\"A repeated order-summary row needs review.\")\n                row_numbers.add(row_number)\n                if not re.fullmatch(r\"[A-Z0-9][A-Z0-9.\\-]{0,29}\", symbol):\n                    raise ValueError(\"An order-summary symbol is unreadable.\")\n                currency = values[\"currency\"]\n                if currency not in {\"PLN\", \"USD\", \"EUR\", \"GBP\", \"GBp\"}:\n                    raise ValueError(\"An order-summary currency is unsupported.\")\n                order_counts[order] = order_counts.get(order, 0) + 1\n                if len(row_numbers) > MAX_ORDERS:\n                    raise ValueError(\"The order-summary report exceeds the import order limit.\")\n                confirmed = confirmed_orders.get(order, {})\n                if not isinstance(confirmed, dict):\n                    raise ValueError(\"An order confirmation must be an object with side and fees.\")\n                side = sides.get(plain(values[\"side\"]))\n                image_side = badges[row_index] if len(badges) == row_count else None\n                row_index += 1\n                if side and image_side and side != image_side:\n                    raise ValueError(\"The order direction in text conflicts with its image badge.\")\n                side = side or image_side\n                confirmed_side = sides.get(str(confirmed.get(\"side\", \"\")).lower())\n                if side and confirmed_side and side != confirmed_side:\n                    raise ValueError(\"The confirmed direction conflicts with the report.\")\n                side = side or confirmed_side\n                reported_fees = (\n                    number(values[\"fees\"], absolute=True) if values.get(\"fees\") else None\n                )\n                confirmed_fees = confirmed.get(\"fees\")\n                if confirmed_fees is None and reported_fees is None:\n                    confirmed_fees = CONFIRMED_SUMMARY_FEES.get(\n                        (account_id, report_date.isoformat(), order)\n                    )\n                if confirmed_fees is not None:\n                    confirmed_fees = number(str(confirmed_fees))\n                    if reported_fees is None and confirmed_fees:\n                        confirmed_nonzero_fees.add(order)\n                if (\n                    reported_fees is not None\n                    and confirmed_fees is not None\n                    and reported_fees != confirmed_fees\n                ):\n                    raise ValueError(\"The confirmed commission conflicts with the report.\")\n                fees = reported_fees if reported_fees is not None else confirmed_fees\n                fees = format(fees, \"f\") if fees is not None else None\n                ticker = symbol.lower()\n                for suffix, replacement in {\n                    \".pl\": \"\",\n                    \".wa\": \"\",\n                    \".fr\": \".pa\",\n                    \".nl\": \".as\",\n                    \".uk\": \".l\",\n                }.items():\n                    if ticker.endswith(suffix):\n                        ticker = ticker[: -len(suffix)] + replacement\n                        break\n                candidate = {\n                    \"orderId\": order,\n                    \"ticker\": ticker,\n                    \"date\": report_date.isoformat(),\n                    \"side\": side,\n                    \"quantity\": format(number(values[\"quantity\"], positive=True), \"f\"),\n                    \"price\": format(number(values[\"price\"], positive=True), \"f\"),\n                    \"fees\": fees,\n                    \"currency\": currency,\n                }\n                time_value = values.get(\"time\", \"\")\n                if time_value and \"time\" in columns and index + 1 < len(lines):\n                    following_time = lines[index + 1][columns[\"time\"]].strip()\n                    if re.fullmatch(r\"\\d{2}:\\d{2}(?::\\d{2})?\", following_time):\n                        time_value += \" \" + following_time\n                if not time_value:\n                    time_value = CONFIRMED_SUMMARY_TIMES.get(\n                        (account_id, report_date.isoformat(), order), \"\"\n                    )\n                if time_value:\n                    if re.fullmatch(r\"\\d{2}:\\d{2}(?::\\d{2})?\", time_value):\n                        time_value = report_date.strftime(\"%d.%m.%Y\") + \" \" + time_value\n                    executed = polish_datetime(time_value)\n                    if executed.date() != report_date:\n                        raise ValueError(\"An execution date differs from the report date.\")\n                    if \" \" in time_value:\n                        candidate[\"executedAt\"] = executed.isoformat(timespec=\"microseconds\")\n                candidates.append(candidate)\n                if side is None:\n                    missing.append({\"orderId\": order, \"field\": \"side\"})\n                if fees is None:\n                    missing.append({\"orderId\": order, \"field\": \"fees\"})\n\n    if account_id is None or not candidates:\n        raise ValueError(\"The report's account number or transaction rows are missing.\")\n    if any(order_counts[order] > 1 for order in confirmed_nonzero_fees):\n        raise ValueError(\"A nonzero commission for a repeated order needs per-execution review.\")\n    if not missing:\n        occurrences = {}\n        for candidate in candidates:\n            order = candidate[\"orderId\"]\n            reference = (\n                f\"xtb:order-summary/{account_id}/{order}/\"\n                f\"{report_date.isoformat().replace('-', '')}/\"\n                f\"{candidate['ticker']}:{candidate['side']}\"\n            )\n            execution = {}\n            if order_counts[order] > 1:\n                # Numbered rows, including identical fills, must survive together.\n                # The summary lacks fill times: identity stays within this format.\n                occurrences[reference] = occurrences.get(reference, 0) + 1\n                execution[\"executionId\"] = str(\n                    uuid5(NAMESPACE_URL, f\"{reference}/fill/{occurrences[reference]}\")\n                )\n                reference += \"/\" + execution[\"executionId\"]\n            transactions.append(\n                {\n                    \"orderId\": order,\n                    **execution,\n                    **(\n                        {\"executedAt\": candidate[\"executedAt\"]}\n                        if candidate.get(\"executedAt\") else {}\n                    ),\n                    \"sourceId\": reference,\n                    \"transaction\": {\n                        \"id\": str(uuid5(NAMESPACE_URL, reference)),\n                        **{key: value for key, value in candidate.items() if key != \"orderId\"},\n                    },\n                }\n            )\n    return {\n        \"status\": \"needs_review\" if missing else \"ready\",\n        \"konto\": account_id,\n        \"brokerAccountId\": account_id,\n        \"reportDate\": report_date.isoformat(),\n        \"candidates\": candidates,\n        \"missingFields\": missing,\n        \"transactions\": transactions,\n        \"warnings\": [],\n    }\n\n\ndef parse_report_pages(pages, input_json, page_badges=None):\n    if not pages:\n        raise ValueError(\"The report contains no extracted pages.\")\n    if \"najwazniejsze informacje na temat zlecen\" in plain(pages[0]):\n        confirmed_orders = input_json.get(\"confirmedOrders\", {})\n        if not isinstance(confirmed_orders, dict):\n            raise ValueError(\"confirmedOrders must be an object keyed by XTB order number.\")\n        return parse_order_summary(pages, confirmed_orders, page_badges)\n    return parse_pages(pages)\n\n\ndef report_object(report):\n    if report[\"status\"] != \"ready\":\n        return report\n    transactions = []\n    for entry in report[\"transactions\"]:\n        trade = entry[\"transaction\"]\n        transactions.append(\n            {\n                \"orderId\": entry[\"orderId\"],\n                **({\"executionId\": entry[\"executionId\"]} if \"executionId\" in entry else {}),\n                **({\"executedAt\": entry[\"executedAt\"]} if entry.get(\"executedAt\") else {}),\n                \"ticker\": trade[\"ticker\"],\n                \"date\": trade[\"date\"],\n                \"side\": trade[\"side\"],\n                \"quantity\": trade[\"quantity\"],\n                \"price\": trade[\"price\"],\n                \"fees\": \"0\" if Decimal(trade[\"fees\"]) == 0 else trade[\"fees\"],\n                \"currency\": trade[\"currency\"],\n            }\n        )\n    return {\n        \"status\": \"ready\",\n        \"brokerAccountId\": report[\"brokerAccountId\"],\n        \"reportDate\": report[\"reportDate\"],\n        \"transactions\": transactions,\n    }\n\n\ndef transform_item(input_json):\n    pages = []\n    try:\n        if input_json.get(\"pages\") and not input_json.get(\"pdfBase64\"):\n            pages = [page[\"text\"] for page in input_json[\"pages\"]]\n            if not 1 <= len(pages) <= MAX_PAGES or any(len(page) > 100_000 for page in pages):\n                raise ValueError(\"The extracted pages exceed the existing import limits.\")\n            return report_object(parse_report_pages(pages, input_json))\n        encoded = input_json.get(\"pdfBase64\")\n        if not isinstance(encoded, str) or not encoded:\n            raise ValueError(\"Missing pdfBase64. Add Extract From File before this node.\")\n        if len(encoded) > ((MAX_BYTES + 2) // 3) * 4:\n            raise ValueError(\"The PDF exceeds the existing 5 MiB import limit.\")\n        pdf_data = base64.b64decode(encoded, validate=True)\n        if len(pdf_data) > MAX_BYTES or not pdf_data.startswith(b\"%PDF-\"):\n            raise ValueError(\"The supplied data is not a supported PDF upload.\")\n        reader = PdfReader(BytesIO(pdf_data), strict=True)\n        if reader.is_encrypted:\n            password = os.environ.get(\"STOCKPILOT_XTB_STATEMENT_PASSWORD\")\n            if not password:\n                raise ValueError(\"The PDF password is missing from the n8n Python runner.\")\n            if not reader.decrypt(password):\n                raise ValueError(\"The PDF password is incorrect.\")\n        if not 1 <= len(reader.pages) <= MAX_PAGES:\n            raise ValueError(\"The PDF page count is outside the existing import limits.\")\n        page_badges = []\n        for page in reader.pages:\n            text = page.extract_text(extraction_mode=\"layout\") or \"\"\n            if len(text) > 100_000:\n                raise ValueError(\"An extracted page exceeds the existing import text limit.\")\n            pages.append(text)\n            page_badges.append(order_badges(page))\n        return report_object(parse_report_pages(pages, input_json, page_badges))\n    except (ValueError, InvalidOperation, PyPdfError, DependencyError, PermissionError) as error:\n        return {\n            \"status\": \"needs_review\",\n            \"error\": str(error),\n            \"transactions\": [],\n            \"pages\": [{\"page\": index + 1, \"text\": text} for index, text in enumerate(pages)],\n        }\n\nreturn {\"json\": transform_item(_item[\"json\"])}\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        368,
+        -48
+      ],
+      "id": "98deae30-e453-4374-8dbe-f1476de61969",
+      "name": "Code in Python",
+      "notes": "The native Python runner needs pypdf with AES support and STOCKPILOT_XTB_STATEMENT_PASSWORD in its environment. No password is included in this export."
+    },
+    {
+      "id": "a3e04003-83fa-4b28-a165-bfb78b1aac47",
+      "name": "Validate report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        592,
+        -48
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "if ($json.status !== \"ready\" || !Array.isArray($json.transactions) || $json.transactions.length === 0) {\n  throw new Error(\"XTB report needs review: \" + ($json.error || JSON.stringify($json.missingFields || [])));\n}\nreturn { json: $json };"
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://stocksignal.pl/api/portfolios/imports/transactions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ [$json] }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        832,
+        -48
+      ],
+      "id": "15b1fa15-44cc-4210-97ae-4dfca751dab6",
+      "name": "HTTP Request",
+      "notes": "Select the existing StockSignal Header Auth credential. The target wallet must already be linked to the XTB account from the report."
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get a message": {
+      "main": [
+        [
+          {
+            "node": "Read files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read files": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Code in Python",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in Python": {
+      "main": [
+        [
+          {
+            "node": "Validate report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate report": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false,
+    "timezone": "Europe/Warsaw",
+    "saveDataErrorExecution": "all"
+  }
+}

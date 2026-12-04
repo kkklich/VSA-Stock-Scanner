@@ -1297,6 +1297,8 @@
     "brokerAccountIdValue": "XTB account {{id}}",
     "brokerAccountCurrencyValue": "Account currency {{currency}}",
     "create": "New portfolio",
+    "createEmpty": "Create portfolio",
+    "createHint": "Create an empty wallet without an Excel file. Enter a name and broker, then add transactions manually or import them later.",
     "save": "Save",
     "cancel": "Cancel",
     "edit": "Edit",

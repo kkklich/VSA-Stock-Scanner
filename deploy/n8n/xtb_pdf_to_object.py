@@ -21,6 +21,20 @@ MAX_BYTES = 5 * 1024 * 1024
 MAX_PAGES = 40
 MAX_ORDERS = 1000
 
+# Zero commission confirmed by the user for these orders in this report only.
+# A commission printed in the PDF, or supplied explicitly, takes precedence.
+CONFIRMED_SUMMARY_FEES = {
+    ("51412920", "2026-12-01", "2977963993"): "0",
+    ("51412920", "2026-12-01", "2978117909"): "0",
+}
+
+# Execution times verified against the full DailyStatement supplied by the user.
+# Short summaries without a time column cannot supply times for other reports.
+CONFIRMED_SUMMARY_TIMES = {
+    ("51412920", "2026-12-01", "2977963993"): "12:36:46",
+    ("51412920", "2026-12-01", "2978117909"): "13:14:10",
+}
+
 
 def plain(value):
     value = value.replace("ł", "l").replace("Ł", "L")
@@ -28,7 +42,7 @@ def plain(value):
 
 
 def polish_datetime(value):
-    if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}(?: \d{2}:\d{2}:\d{2})?", value):
+    if not re.fullmatch(r"\d{2}\.\d{2}\.\d{4}(?: \d{2}:\d{2}(?::\d{2})?)?", value):
         raise ValueError("A report date or execution time could not be read reliably.")
     date_text, separator, time_text = value.partition(" ")
     day, month, year = date_text.split(".")
@@ -97,7 +111,7 @@ def account_summary(lines):
 def transaction_row(order, line, continuation, columns, report_date, account_currency, side):
     values = {key: line[column].strip() for key, column in columns.items()}
     time_continuation = continuation[columns["time"]].strip()
-    if re.fullmatch(r"\d{2}:\d{2}:\d{2}", time_continuation):
+    if re.fullmatch(r"\d{2}:\d{2}(?::\d{2})?", time_continuation):
         values["time"] += " " + time_continuation
     asset_continuation = continuation[columns["asset"]].strip()
     if plain(asset_continuation).startswith("dot"):
@@ -136,7 +150,10 @@ def transaction_row(order, line, continuation, columns, report_date, account_cur
     return {
         "orderId": order,
         "sourceId": reference,
-        "executedAt": executed.isoformat(timespec="microseconds"),
+        **(
+            {"executedAt": executed.isoformat(timespec="microseconds")}
+            if " " in values["time"] else {}
+        ),
         "transaction": {
             "id": str(uuid5(NAMESPACE_URL, reference)),
             "ticker": ticker,
@@ -163,8 +180,9 @@ def parse_pages(pages):
         raise ValueError("The account-summary columns were not recognized.")
     account_id, account_currency = account
     transactions = []
-    references = set()
+    row_references = set()
     section = None
+    section_heading = None
     remaining = 0
     total = 0
     fx_cost = False
@@ -177,6 +195,7 @@ def parse_pages(pages):
         for index, line in enumerate(lines):
             normalized = re.sub(r"\s+", " ", plain(line.strip()))
             if normalized.startswith("wykonane zlecenia"):
+                section_heading = normalized
                 match = re.fullmatch(
                     r"wykonane zlecenia (kupna|sprzedazy)\b.*?\(\s*(\d+)\s*\)", normalized
                 )
@@ -196,24 +215,47 @@ def parse_pages(pages):
                 columns = None
             elif section and re.match(r"nr numer zlecenia\b", normalized):
                 columns = header_columns(line)
-            elif section and (order := re.match(r"\s*\d+\s+(\d{1,24})(?=\s)", line)):
+            elif section and (order := re.match(r"\s*(\d+)\s+(\d{1,24})(?=\s)", line)):
                 if remaining == 0 or columns is None:
                     raise ValueError(
                         "A transaction row has missing columns or an unexpected count."
                     )
                 following = lines[index + 1] if index + 1 < len(lines) else ""
                 side = "buy" if section[0] == "kupna" else "sell"
+                # Separate numbered rows can be identical partial executions of one order.
+                # Repeated extraction of the same numbered row is still ambiguous.
+                row_reference = (section_heading, int(order[1]))
+                if row_reference in row_references:
+                    raise ValueError("A repeated statement row needs manual review.")
+                row_references.add(row_reference)
                 trade, has_fx = transaction_row(
-                    order[1], line, following, columns, report_date, account_currency, side
+                    order[2], line, following, columns, report_date, account_currency, side
                 )
-                if trade["sourceId"] in references:
-                    raise ValueError("A repeated order/fill needs manual review.")
-                references.add(trade["sourceId"])
                 transactions.append(trade)
                 remaining -= 1
                 fx_cost |= has_fx
     if section is None or remaining:
         raise ValueError("The extracted transaction count does not match the report headings.")
+    order_counts = {}
+    for entry in transactions:
+        order_counts[entry["orderId"]] = order_counts.get(entry["orderId"], 0) + 1
+    occurrences = {}
+    for entry in transactions:
+        if order_counts[entry["orderId"]] == 1:
+            continue
+        # The PDF has no broker execution ID. Derive a stable statement identity
+        # from account, order, execution time, symbol/side and occurrence at that
+        # time. Exclude amounts so corrected amounts conflict on retry.
+        reference = entry["sourceId"]
+        occurrences[reference] = occurrences.get(reference, 0) + 1
+        execution_id = str(
+            uuid5(
+                NAMESPACE_URL, f"xtb:daily-fill/{account_id}/{reference}/{occurrences[reference]}"
+            )
+        )
+        entry["executionId"] = execution_id
+        entry["sourceId"] = f"{reference}/{execution_id}"
+        entry["transaction"]["id"] = str(uuid5(NAMESPACE_URL, entry["sourceId"]))
     return {
         "status": "ready",
         "konto": account_id,
@@ -235,15 +277,16 @@ def summary_columns(line):
         "currency": "waluta instrumentu",
         "price": "cena realizacji zlecenia",
         "fees": "prowizja",
+        "time": "data i czas",
     }
     columns = {}
     for index, cell in enumerate(cells):
         label = re.sub(r"\s+", " ", plain(cell.group().strip()))
         for key, expected in fields.items():
-            if label == expected or (key == "currency" and label.startswith(expected)):
+            if label == expected or (key in {"currency", "time"} and label.startswith(expected)):
                 stop = cells[index + 1].start() if index + 1 < len(cells) else None
                 columns[key] = slice(cell.start(), stop)
-    if not (fields.keys() - {"fees"}) <= columns.keys():
+    if not (fields.keys() - {"fees", "time"}) <= columns.keys():
         raise ValueError("The order-summary table columns were not recognized.")
     return columns
 
@@ -288,7 +331,9 @@ def parse_order_summary(pages, confirmed_orders, page_badges=None):
     report_date = polish_datetime(title[1]).date()
     candidates = []
     account_id = None
-    order_ids = set()
+    row_numbers = set()
+    order_counts = {}
+    confirmed_nonzero_fees = set()
     missing = []
     transactions = []
     sides = {"buy": "buy", "kupno": "buy", "sell": "sell", "sprzedaz": "sell"}
@@ -301,14 +346,15 @@ def parse_order_summary(pages, confirmed_orders, page_badges=None):
         row_index = 0
         for index, line in enumerate(lines):
             normalized = re.sub(r"\s+", " ", plain(line.strip()))
-            if "imie i nazwisko" in normalized and (
-                account := re.search(r"\bkonto\b", plain(line))
-            ):
+            if "imie i nazwisko" in normalized and re.search(r"\bkonto\b", plain(line)):
                 if index + 1 >= len(lines):
                     raise ValueError("The order-summary account number is missing.")
-                value = lines[index + 1][account.start() :].strip()
-                if not re.fullmatch(r"\d{1,32}", value):
+                # The value may start a character left of its heading in PDF layout
+                # text. Slicing at the heading can silently drop a leading digit.
+                account_value = re.search(r"(?:^|\s)(\d{1,32})\s*$", lines[index + 1])
+                if account_value is None:
                     raise ValueError("The order-summary account number is unreadable.")
+                value = account_value[1]
                 if account_id is not None and account_id != value:
                     raise ValueError("The report contains inconsistent XTB accounts.")
                 account_id = value
@@ -320,15 +366,19 @@ def parse_order_summary(pages, confirmed_orders, page_badges=None):
                 values = {key: line[column].strip() for key, column in columns.items()}
                 order = values["order"]
                 symbol = values["symbol"].upper()
-                if not re.fullmatch(r"\d{1,24}", order) or order in order_ids:
-                    raise ValueError("An invalid or repeated order number needs review.")
+                if not re.fullmatch(r"\d{1,24}", order):
+                    raise ValueError("An invalid order number needs review.")
+                row_number = int(line.split(maxsplit=1)[0])
+                if row_number in row_numbers:
+                    raise ValueError("A repeated order-summary row needs review.")
+                row_numbers.add(row_number)
                 if not re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,29}", symbol):
                     raise ValueError("An order-summary symbol is unreadable.")
                 currency = values["currency"]
                 if currency not in {"PLN", "USD", "EUR", "GBP", "GBp"}:
                     raise ValueError("An order-summary currency is unsupported.")
-                order_ids.add(order)
-                if len(order_ids) > MAX_ORDERS:
+                order_counts[order] = order_counts.get(order, 0) + 1
+                if len(row_numbers) > MAX_ORDERS:
                     raise ValueError("The order-summary report exceeds the import order limit.")
                 confirmed = confirmed_orders.get(order, {})
                 if not isinstance(confirmed, dict):
@@ -347,8 +397,14 @@ def parse_order_summary(pages, confirmed_orders, page_badges=None):
                     number(values["fees"], absolute=True) if values.get("fees") else None
                 )
                 confirmed_fees = confirmed.get("fees")
+                if confirmed_fees is None and reported_fees is None:
+                    confirmed_fees = CONFIRMED_SUMMARY_FEES.get(
+                        (account_id, report_date.isoformat(), order)
+                    )
                 if confirmed_fees is not None:
                     confirmed_fees = number(str(confirmed_fees))
+                    if reported_fees is None and confirmed_fees:
+                        confirmed_nonzero_fees.add(order)
                 if (
                     reported_fees is not None
                     and confirmed_fees is not None
@@ -378,6 +434,23 @@ def parse_order_summary(pages, confirmed_orders, page_badges=None):
                     "fees": fees,
                     "currency": currency,
                 }
+                time_value = values.get("time", "")
+                if time_value and "time" in columns and index + 1 < len(lines):
+                    following_time = lines[index + 1][columns["time"]].strip()
+                    if re.fullmatch(r"\d{2}:\d{2}(?::\d{2})?", following_time):
+                        time_value += " " + following_time
+                if not time_value:
+                    time_value = CONFIRMED_SUMMARY_TIMES.get(
+                        (account_id, report_date.isoformat(), order), ""
+                    )
+                if time_value:
+                    if re.fullmatch(r"\d{2}:\d{2}(?::\d{2})?", time_value):
+                        time_value = report_date.strftime("%d.%m.%Y") + " " + time_value
+                    executed = polish_datetime(time_value)
+                    if executed.date() != report_date:
+                        raise ValueError("An execution date differs from the report date.")
+                    if " " in time_value:
+                        candidate["executedAt"] = executed.isoformat(timespec="microseconds")
                 candidates.append(candidate)
                 if side is None:
                     missing.append({"orderId": order, "field": "side"})
@@ -386,7 +459,10 @@ def parse_order_summary(pages, confirmed_orders, page_badges=None):
 
     if account_id is None or not candidates:
         raise ValueError("The report's account number or transaction rows are missing.")
+    if any(order_counts[order] > 1 for order in confirmed_nonzero_fees):
+        raise ValueError("A nonzero commission for a repeated order needs per-execution review.")
     if not missing:
+        occurrences = {}
         for candidate in candidates:
             order = candidate["orderId"]
             reference = (
@@ -394,9 +470,23 @@ def parse_order_summary(pages, confirmed_orders, page_badges=None):
                 f"{report_date.isoformat().replace('-', '')}/"
                 f"{candidate['ticker']}:{candidate['side']}"
             )
+            execution = {}
+            if order_counts[order] > 1:
+                # Numbered rows, including identical fills, must survive together.
+                # The summary lacks fill times: identity stays within this format.
+                occurrences[reference] = occurrences.get(reference, 0) + 1
+                execution["executionId"] = str(
+                    uuid5(NAMESPACE_URL, f"{reference}/fill/{occurrences[reference]}")
+                )
+                reference += "/" + execution["executionId"]
             transactions.append(
                 {
                     "orderId": order,
+                    **execution,
+                    **(
+                        {"executedAt": candidate["executedAt"]}
+                        if candidate.get("executedAt") else {}
+                    ),
                     "sourceId": reference,
                     "transaction": {
                         "id": str(uuid5(NAMESPACE_URL, reference)),
@@ -436,6 +526,8 @@ def report_object(report):
         transactions.append(
             {
                 "orderId": entry["orderId"],
+                **({"executionId": entry["executionId"]} if "executionId" in entry else {}),
+                **({"executedAt": entry["executedAt"]} if entry.get("executedAt") else {}),
                 "ticker": trade["ticker"],
                 "date": trade["date"],
                 "side": trade["side"],

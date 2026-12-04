@@ -1,7 +1,7 @@
 # StockPilot — continuous integration.
 #
 # Runs on every push and pull request, in this order: lint + test the Python
-# backend and lint + type-check + build the React frontend (in parallel), and
+# backend and lint + test + type-check + build the React frontend (in parallel), and
 # only if BOTH are green, test-build the two Docker images. Nothing is deployed
 # here — that is deploy.yml, which is triggered by this workflow finishing
 # successfully, so nothing reaches the server until these checks pass.
@@ -49,11 +49,20 @@ jobs:
         # The suite runs without a database — the app degrades gracefully when
         # STOCKPILOT_DATABASE_URL is unset, and the tests rely on that.
         # Print the active test and bound each test with pytest-timeout.
-        run: pytest -v --durations=10
+        run: python -m pytest -v --durations=10 --junitxml=test-results/pytest.xml
+
+      - name: Upload backend test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-results
+          path: backend-python/test-results/pytest.xml
+          if-no-files-found: ignore
 
   frontend:
-    name: Frontend — TypeScript build
+    name: Frontend - ESLint + Vitest + TypeScript build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend
@@ -73,8 +82,19 @@ jobs:
       - name: Lint (ESLint)
         run: npm run lint
 
+      - name: Tests (Vitest)
+        run: npm run test:ci
+
       - name: Build (tsc + vite)
         run: npm run build
+
+      - name: Upload frontend test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-test-results
+          path: frontend/test-results/vitest.xml
+          if-no-files-found: ignore
 
   docker:
     name: Docker images build

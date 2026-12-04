@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ApiError } from '../api/client'
@@ -23,7 +23,9 @@ function walletLabel(wallet: Portfolio) {
   return [wallet.name, wallet.broker, wallet.brokerAccountId, wallet.brokerAccountCurrency].filter(Boolean).join(' · ')
 }
 
-function PortfolioForm({ portfolio, save, busy, close }: { portfolio?: Portfolio; save: Save; busy: boolean; close?: () => void }) {
+function PortfolioForm({ portfolio, save, busy, close, nameInput }: {
+  portfolio?: Portfolio; save: Save; busy: boolean; close?: () => void; nameInput?: RefObject<HTMLInputElement>
+}) {
   const { t } = useTranslation()
   const [name, setName] = useState(portfolio?.name ?? '')
   const [broker, setBroker] = useState(portfolio?.broker ?? '')
@@ -46,7 +48,7 @@ function PortfolioForm({ portfolio, save, busy, close }: { portfolio?: Portfolio
     })) { setName(''); setBroker(''); setAccountId(''); id.current = null; close?.() }
   }
   return <form onSubmit={submit} className="flex flex-wrap items-end gap-3">
-    <label className="min-w-40 flex-1 text-sm">{t('portfolio.name')}<input className={input} required maxLength={80} value={name} disabled={busy} onChange={e => { setName(e.target.value); id.current = null }} /></label>
+    <label className="min-w-40 flex-1 text-sm">{t('portfolio.name')}<input ref={nameInput} autoFocus={!portfolio} className={input} required maxLength={80} value={name} disabled={busy} onChange={e => { setName(e.target.value); id.current = null }} /></label>
     <label className="min-w-40 flex-1 text-sm">{t('portfolio.broker')}<input className={input} required maxLength={80} value={broker} disabled={busy} onChange={e => { setBroker(e.target.value); id.current = null }} /></label>
     {isXtb && <label className="min-w-40 flex-1 text-sm">
       {t('portfolio.brokerAccountId')}
@@ -54,7 +56,7 @@ function PortfolioForm({ portfolio, save, busy, close }: { portfolio?: Portfolio
         aria-invalid={invalidAccountId} onChange={e => { setAccountId(e.target.value); id.current = null }} />
     </label>}
     <label className="min-w-40 flex-1 text-sm">{t('portfolio.costMethod')}<select className={input} disabled={busy} value={costMethod} onChange={e => { setCostMethod(e.target.value as Portfolio['costMethod']); id.current = null }}><option value="fifo">{t('portfolio.fifo')}</option><option value="moving_average">{t('portfolio.moving_average')}</option></select></label>
-    <button className={button + ' text-emerald-400'} disabled={busy || changedElsewhere || invalidAccountId || !name.trim() || !broker.trim()}>{t(portfolio ? 'portfolio.save' : 'portfolio.create')}</button>
+    <button className={button + ' text-emerald-400'} disabled={busy || changedElsewhere || invalidAccountId || !name.trim() || !broker.trim()}>{t(portfolio ? 'portfolio.save' : 'portfolio.createEmpty')}</button>
     {close && <button type="button" className={button} disabled={busy} onClick={close}>{t('portfolio.cancel')}</button>}
     {invalidAccountId && <p role="alert" className="w-full text-sm text-amber-400">{t('portfolio.errors.xtb_account_id_invalid')}</p>}
     {changedElsewhere && <p role="alert" className="w-full text-sm text-amber-400">{t('portfolio.editChanged')}</p>}
@@ -151,6 +153,7 @@ function AccountPortfolios({ owner }: { owner: number }) {
   const [loading, setLoading] = useState(true)
   const [stale, setStale] = useState(false)
   const [creating, setCreating] = useState(false)
+  const createNameInput = useRef<HTMLInputElement>(null)
   const [saved, setSaved] = useState(false)
   const alive = useRef(true)
   const mutation = useRef(false)
@@ -259,6 +262,7 @@ function AccountPortfolios({ owner }: { owner: number }) {
   const active = data?.items.find(p => p.id === selected)
   const activeHoldings = data?.summary?.wallets?.find(wallet => wallet.walletId === selected)?.holdings
   const disabled = busy || importBusy || stale || loading
+  const showCreateForm = !!data && (creating || !data.items.length)
   const walletRangePending = walletRange !== '1d' && walletRange !== '1w' && snapshot?.ranges.walletRange !== walletRange
   const periodStatus: 'loading' | 'error' | undefined = walletRangePending ? (loading ? 'loading' : 'error') : undefined
   const heatmapControls = {
@@ -271,11 +275,17 @@ function AccountPortfolios({ owner }: { owner: number }) {
     setSaved(false)
   }
   return <div className="space-y-5">
-    <div className="flex flex-wrap items-center gap-3"><h1 className="mr-auto text-xl font-semibold">{t('portfolio.title')}</h1><button className={button} disabled={busy || importBusy || loading} onClick={() => { setError(null); void reload(true) }}>{t('portfolio.refresh')}</button><button className={button} disabled={disabled} onClick={() => setCreating(v => !v)}>{t('portfolio.create')}</button></div>
+    <div className="flex flex-wrap items-center gap-3"><h1 className="mr-auto text-xl font-semibold">{t('portfolio.title')}</h1><button className={button} disabled={busy || importBusy || loading} onClick={() => { setError(null); void reload(true) }}>{t('portfolio.refresh')}</button><button className={button} disabled={disabled} aria-expanded={showCreateForm} aria-controls="new-portfolio" onClick={() => { setCreating(true); createNameInput.current?.focus() }}>{t('portfolio.create')}</button></div>
     {error && <p role="alert" className="rounded-md border border-rose-500/30 p-3 text-sm text-rose-400">{t(`portfolio.errors.${error}`, { defaultValue: t('portfolio.errors.failed') })}</p>}
     {saved && <p role="status" className="text-sm text-emerald-400">{t('portfolio.saved')}</p>}
     {loading && <p role="status" className="text-sm text-slate-400">{t('portfolio.loading')}</p>}
     {data && <>
+      {showCreateForm && <section id="new-portfolio" aria-labelledby="new-portfolio-title" className="rounded-xl border border-slate-800 p-4">
+        <h2 id="new-portfolio-title" className="mb-2 font-semibold">{t('portfolio.create')}</h2>
+        <p className="mb-3 text-sm text-slate-400">{t('portfolio.createHint')}</p>
+        <PortfolioForm nameInput={createNameInput} save={async (...args) => { const ok = await save(...args); if (ok) setCreating(false); return ok }} busy={disabled}
+          close={data.items.length ? () => setCreating(false) : undefined} />
+      </section>}
       {data.summary && <PortfolioOverview summary={data.summary} walletCount={data.items.length}
         hasMultipleXtbWallets={data.items.filter(wallet => wallet.broker.trim().toUpperCase() === 'XTB').length > 1}
         staleSince={stale ? data.valuedAt : undefined} historyRange={historyRange}
@@ -284,7 +294,6 @@ function AccountPortfolios({ owner }: { owner: number }) {
       {!!data.items.length && data.summary?.wallets && <PortfolioWalletHeatmap wallets={data.items}
         valuations={data.summary.wallets} selected={selected} onSelect={selectWallet} {...heatmapControls} />}
       <XtbWalletImport owner={owner} portfolios={data.items} disabled={busy || stale || loading} onImported={reload} onBusyChange={importBusyChanged} />
-      {(creating || !data.items.length) && <section className="rounded-xl border border-slate-800 p-4"><PortfolioForm save={async (...args) => { const ok = await save(...args); if (ok) setCreating(false); return ok }} busy={disabled} /></section>}
       {!!data.items.length && <label className="block max-w-md text-sm">{t('portfolio.choose')}
         <select className={input} value={selected} disabled={busy || importBusy} onChange={e => selectWallet(e.target.value)}>
           <option value={ALL_WALLETS}>{t('portfolio.overview.title')}</option>

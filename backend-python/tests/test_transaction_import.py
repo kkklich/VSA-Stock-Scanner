@@ -86,6 +86,148 @@ def test_save_exact_decimals_and_retry(client, linked):
 
 
 @pytest.mark.parametrize(
+    "executed,expected",
+    [
+        ("2026-01-02T12:36", "2026-01-02T12:36:00.000000"),
+        ("2026-01-02T12:36:46", "2026-01-02T12:36:46.000000"),
+        ("2026-01-02T12:36:46.123456+01:00", "2026-01-02T12:36:46.123456+01:00"),
+        ("2026-01-01T23:30:00Z", "2026-01-01T23:30:00.000000+00:00"),
+    ],
+)
+def test_json_import_preserves_execution_timestamp_and_retry(client, linked, executed, expected):
+    payload = deepcopy(PAYLOAD)
+    payload["transactions"][0]["executedAt"] = executed
+    result = post(client, payload)
+    assert result.status_code == 200, result.text
+    assert wallet(client)["transactions"][0]["executedAt"] == expected
+    assert post(client, payload).json()[0]["duplicates"] == 1
+
+
+@pytest.mark.parametrize(
+    "executed",
+    [
+        "2026-01-02",
+        "12:36",
+        "not-a-date",
+        1767350000,
+        "2026-01-02T25:36:00",
+        "2026-01-03T12:36:00",
+        "2026-01-02T23:30:00Z",
+        "0001-01-01T00:00:00+14:00",
+        "9999-12-31T23:59:59-14:00",
+    ],
+)
+def test_invalid_or_mismatched_execution_time_is_atomic(client, linked, executed):
+    payload = deepcopy(PAYLOAD)
+    payload["transactions"].append(
+        {**payload["transactions"][0], "orderId": "2", "executedAt": executed}
+    )
+    result = post(client, payload)
+    assert result.status_code == 422, result.text
+    assert wallet(client)["transactions"] == []
+
+
+def test_missing_execution_time_can_be_added_without_duplicate_trade(client, linked):
+    assert post(client).status_code == 200
+    before = wallet(client)
+    payload = deepcopy(PAYLOAD)
+    payload["transactions"][0]["executedAt"] = "2026-01-02T12:36:46"
+    result = post(client, payload)
+    assert result.status_code == 200, result.text
+    assert (result.json()[0]["imported"], result.json()[0]["duplicates"]) == (0, 1)
+    assert result.json()[0]["warnings"] == ["execution_time_added"]
+    saved = wallet(client)
+    assert saved["version"] == before["version"] + 1
+    assert saved["transactions"] == [
+        {**before["transactions"][0], "executedAt": "2026-01-02T12:36:46.000000"}
+    ]
+    assert post(client, payload).json()[0]["warnings"] == []
+    assert post(client).json()[0]["duplicates"] == 1  # An older sender cannot erase the time.
+    assert wallet(client) == saved
+    payload["transactions"][0]["executedAt"] = "2026-01-02T12:37:46"
+    assert post(client, payload).status_code == 422
+    assert wallet(client) == saved
+
+
+def test_time_enrichment_cannot_change_financial_details(client, linked):
+    assert post(client).status_code == 200
+    before = wallet(client)
+    payload = deepcopy(PAYLOAD)
+    payload["transactions"][0].update(executedAt="2026-01-02T12:36:46", price="1226")
+    assert post(client, payload).status_code == 422
+    assert wallet(client) == before
+
+
+def test_time_enrichment_rolls_back_if_later_report_fails(client, linked):
+    assert post(client).status_code == 200
+    before = wallet(client)
+    enriched = deepcopy(PAYLOAD)
+    enriched["transactions"][0]["executedAt"] = "2026-01-02T12:36:46"
+    invalid_sale = deepcopy(PAYLOAD)
+    invalid_sale["transactions"][0].update(orderId="2", side="sell", quantity="10")
+    result = post(client, [enriched, invalid_sale])
+    assert result.status_code == 409, result.text
+    assert wallet(client) == before
+
+
+def test_time_enrichment_cannot_reorder_a_purchase_after_its_sale(client, linked):
+    initial = deepcopy(PAYLOAD)
+    initial["transactions"].append(
+        {
+            **initial["transactions"][0],
+            "orderId": "2",
+            "side": "sell",
+            "quantity": "0.1",
+            "executedAt": "2026-01-02T10:00:00",
+        }
+    )
+    assert post(client, initial).status_code == 200
+    before = wallet(client)
+    enriched = deepcopy(PAYLOAD)
+    enriched["transactions"][0]["executedAt"] = "2026-01-02T15:00:00"
+    assert post(client, enriched).status_code == 409
+    assert wallet(client) == before
+
+
+def test_time_enrichment_respects_existing_snapshot_cutoff():
+    from app.dependencies import gpw_company_service
+    from app.models.portfolio import ImportTransactions
+    from app.services.portfolio import PortfolioError
+    from app.services.transaction_import import prepare_transactions
+    from app.services.xtb_import import prepare_import
+
+    previous = prepare_transactions(ImportTransactions.model_validate(PAYLOAD), gpw_company_service)
+    enriched = deepcopy(PAYLOAD)
+    enriched["transactions"][0]["executedAt"] = "2026-01-02T12:36:46"
+    parsed = prepare_transactions(ImportTransactions.model_validate(enriched), gpw_company_service)
+    checkpoint = {"date": "2026-01-02", "executedAt": "2026-01-02T13:00:00"}
+    with pytest.raises(PortfolioError, match="xtb_snapshot_locked"):
+        prepare_import(
+            parsed,
+            [row["transaction"] for row in previous.rows],
+            "fifo",
+            checkpoint=checkpoint,
+            enrich_execution_times=True,
+        )
+
+
+def test_json_import_orders_same_day_transactions_by_execution_time(client, linked):
+    payload = deepcopy(PAYLOAD)
+    buy = {**payload["transactions"][0], "executedAt": "2026-01-02T09:30"}
+    sell = {
+        **buy,
+        "orderId": "2",
+        "side": "sell",
+        "quantity": "0.1",
+        "executedAt": "2026-01-02T10:30",
+    }
+    payload["transactions"] = [sell, buy]
+    result = post(client, payload)
+    assert result.status_code == 200, result.text
+    assert [t["side"] for t in wallet(client)["transactions"]] == ["buy", "sell"]
+
+
+@pytest.mark.parametrize(
     "changes",
     [
         {"fees": None},
@@ -185,6 +327,42 @@ def test_partial_fills_require_distinct_stable_execution_ids(client, linked):
     assert result.status_code == 200, result.text
     assert result.json()[0]["imported"] == 2
     assert post(client, payload).json()[0]["duplicates"] == 2
+
+
+def test_daily_statement_partial_fills_import_and_retry(client, linked):
+    from tests.test_n8n_xtb_pdf_to_object import daily_page, parser
+
+    payload = parser.transform_item({"pages": [{"text": daily_page()}]})
+    result = post(client, payload)
+    assert result.status_code == 200, result.text
+    assert result.json()[0]["imported"] == 3
+    saved = wallet(client)
+    assert len(saved["transactions"]) == 3
+    retry = post(client, payload)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()[0]["imported"] == 0
+    assert retry.json()[0]["duplicates"] == 3
+    assert wallet(client)["version"] == saved["version"]
+
+    corrected = parser.transform_item({"pages": [{"text": daily_page(second_price="59.00000")}]})
+    conflict = post(client, corrected)
+    assert conflict.status_code == 422, conflict.text
+    assert wallet(client)["transactions"] == saved["transactions"]
+
+
+def test_order_summary_partial_fills_import_and_retry(client, linked):
+    from tests.test_n8n_xtb_pdf_to_object import parser, repeated_order_summary
+
+    page = repeated_order_summary().replace("52446029", ACCOUNT)
+    payload = parser.transform_item({"pages": [{"text": page}]})
+    result = post(client, payload)
+    assert result.status_code == 200, result.text
+    assert result.json()[0]["imported"] == 3
+    retry = post(client, payload)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()[0]["imported"] == 0
+    assert retry.json()[0]["duplicates"] == 3
+    assert len(wallet(client)["transactions"]) == 3
 
 
 def test_token_and_owner_scope(client, linked, monkeypatch):

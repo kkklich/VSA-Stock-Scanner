@@ -249,11 +249,60 @@ describe('account portfolios', () => {
     expect(portfolioRequest).not.toHaveBeenCalled()
   })
 
+  it('opens the new portfolio form above the overview and import panel and focuses its name', async () => {
+    const original = vi.mocked(portfolioRequest).getMockImplementation()!
+    const current = { date: '2026-01-06', value: 0, missingQuotes: 0, missingRates: [], staleQuotes: 0 }
+    vi.mocked(portfolioRequest).mockImplementation(async (method, path, ...args) => {
+      const data = await original(method, path, ...args)
+      return path === '' ? { ...(data as object), summary: {
+        currency: 'PLN', current, history: [current], dayChange: null, weekChange: null,
+        currencyTotals: [], missingHoldings: [],
+      } } : data
+    })
+    const user = userEvent.setup()
+    render(<App />)
+    await screen.findByLabelText('Choose portfolio')
+    const open = screen.getByRole('button', { name: 'New portfolio' })
+    expect(open).toHaveAttribute('aria-expanded', 'false')
+    await user.click(open)
+    const form = screen.getByRole('region', { name: 'New portfolio' })
+    expect(screen.getByLabelText('Portfolio name')).toHaveFocus()
+    expect(open).toHaveAttribute('aria-expanded', 'true')
+    expect(form.compareDocumentPosition(screen.getByRole('region', { name: 'All wallets' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(form.compareDocumentPosition(screen.getByRole('heading', { name: 'Import from XTB' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await user.click(within(form).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('region', { name: 'New portfolio' })).not.toBeInTheDocument()
+    expect(open).toHaveAttribute('aria-expanded', 'false')
+    expect(vi.mocked(portfolioRequest).mock.calls.some(([method]) => method === 'POST')).toBe(false)
+  })
+
+  it('creates and selects an additional empty wallet without uploading an Excel file', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    await screen.findByLabelText('Choose portfolio')
+    await user.click(screen.getByRole('button', { name: 'New portfolio' }))
+    await user.type(screen.getByLabelText('Portfolio name'), 'Savings')
+    await user.type(screen.getByLabelText('Broker'), 'XTB')
+    await user.click(screen.getByRole('button', { name: 'Create portfolio' }))
+    expect(await screen.findByRole('heading', { name: 'Savings' })).toBeVisible()
+    const post = vi.mocked(portfolioRequest).mock.calls.find(([method, path]) => method === 'POST' && path === '')!
+    expect(post[2]).toEqual({ id: expect.any(String), name: 'Savings', broker: 'XTB', costMethod: 'fifo' })
+    expect(post[4]).toBe(1)
+    expect(screen.getByLabelText('Choose portfolio')).toHaveValue((post[2] as Portfolio).id)
+    expect(screen.queryByLabelText('Portfolio name')).not.toBeInTheDocument()
+    expect(portfolios[1].transactions).toEqual([])
+    expect(previewXtbWallets).not.toHaveBeenCalled()
+    expect(importXtbWallets).not.toHaveBeenCalled()
+  })
+
   it('creates a portfolio with a broker and records a dated purchase in quote currency', async () => {
     const user = userEvent.setup()
     portfolios = []
     render(<App />)
-    await user.type(await screen.findByLabelText('Portfolio name'), 'Retirement')
+    const name = await screen.findByLabelText('Portfolio name')
+    await user.click(screen.getByRole('button', { name: 'New portfolio' }))
+    expect(name).toHaveFocus()
+    await user.type(name, 'Retirement')
     await user.type(screen.getByLabelText('Broker'), 'XTB')
     const form = screen.getByLabelText('Broker').closest('form')!
     fireEvent.submit(form)

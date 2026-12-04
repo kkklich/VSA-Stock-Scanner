@@ -28,7 +28,9 @@ def prepare_transactions(payload: ImportTransactions, companies) -> ParsedImport
         if reference in references:
             raise PortfolioError("import_ambiguous_execution", 422)
         references.add(reference)
-        trade = entry.model_dump(mode="json", exclude={"order_id", "execution_id"})
+        trade = entry.model_dump(mode="json", exclude={"order_id", "execution_id", "executed_at"})
+        if entry.executed_at is not None:
+            trade["executedAt"] = entry.executed_at.isoformat(timespec="microseconds")
         trade.update(id=str(uuid5(NAMESPACE_URL, reference)), source="xtb", sourceId=reference)
         rows.append(
             {

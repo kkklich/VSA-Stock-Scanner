@@ -35,3 +35,7 @@ backend-python/ml_data/
 # and deploy/ml-run.sh's console logs.
 /ml/
 /ml-logs/
+
+# Local and CI test reports / scratch output.
+**/test-results/
+**/.test-runs/

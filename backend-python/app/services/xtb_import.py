@@ -831,7 +831,12 @@ def import_row_errors(plan: dict) -> list[dict]:
 
 
 def prepare_import(
-    parsed: ParsedImport, existing: list[dict], cost_method: str, *, checkpoint=None
+    parsed: ParsedImport,
+    existing: list[dict],
+    cost_method: str,
+    *,
+    checkpoint=None,
+    enrich_execution_times=False,
 ) -> dict:
     by_id = {trade["id"]: trade for trade in existing}
     manual_keys = {
@@ -841,7 +846,7 @@ def prepare_import(
     snapshot_without_cutoff = not checkpoint and any(
         (trade.get("sourceId") or "").startswith("xtb:position:") for trade in existing
     )
-    rows, additions = [], []
+    rows, additions, enriched = [], [], {}
     for raw in parsed.rows:
         row = dict(raw)
         trade = row.get("transaction")
@@ -850,7 +855,24 @@ def prepare_import(
             is_xtb = trade.get("source") == "xtb"
             import_kind, match_key = _xtb_import_key(trade)
             if prior:
-                row.update(status="duplicate" if _same_trade(prior, trade) else "error")
+                same_details = _trade_key(prior, with_time=False) == _trade_key(
+                    trade, with_time=False
+                )
+                can_merge_time = (
+                    enrich_execution_times
+                    and is_xtb
+                    and (prior.get("sourceId") or "").startswith("xtb:json:")
+                    and prior.get("sourceId") == trade.get("sourceId")
+                    and same_details
+                    and not (prior.get("executedAt") and trade.get("executedAt"))
+                )
+                if can_merge_time and not prior.get("executedAt") and trade.get("executedAt"):
+                    require_after_checkpoint(trade, checkpoint)
+                    enriched[trade["id"]] = {**prior, "executedAt": trade["executedAt"]}
+                    by_id[trade["id"]] = enriched[trade["id"]]
+                row.update(
+                    status="duplicate" if can_merge_time or _same_trade(prior, trade) else "error"
+                )
                 if row["status"] == "error":
                     row["code"] = "reference_conflict"
             elif _trade_key(trade, with_time=False) in manual_keys:
@@ -874,7 +896,9 @@ def prepare_import(
                 if is_xtb:
                     xtb_keys.add((import_kind, match_key))
         rows.append(row)
-    ledger = sorted([*existing, *additions], key=trade_order)
+    ledger = sorted(
+        [*(enriched.get(trade["id"], trade) for trade in existing), *additions], key=trade_order
+    )
     ledger_error = None
     try:
         holdings([*ledger, checkpoint] if checkpoint else ledger, cost_method)
@@ -891,6 +915,7 @@ def prepare_import(
         "additions": additions,
         "ledger": ledger,
         "ready": len(additions),
+        **({"enrichedExecutionTimes": len(enriched)} if enrich_execution_times else {}),
         "duplicates": sum(r["status"] == "duplicate" for r in rows),
         "errors": sum(r["status"] == "error" for r in rows),
         "ignored": parsed.ignored,
